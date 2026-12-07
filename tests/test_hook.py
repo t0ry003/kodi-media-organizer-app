@@ -1,0 +1,415 @@
+import errno
+import os
+from pathlib import Path
+
+from conftest import assert_hardlinked
+
+from kodi_media_organizer import cli, linker
+from kodi_media_organizer.organizer import OrganizerConfig, Torrent, organize
+
+
+# ---------------------------------------------------------------------------
+# Movies
+# ---------------------------------------------------------------------------
+def test_single_file_movie(drive):
+    src = drive.make("The.Matrix.1999.1080p.BluRay.x264-GRP.mkv")
+
+    assert cli.main(drive.args(src, category="Movies")) == 0
+
+    dst = drive.movies / "The Matrix (1999)" / "The Matrix (1999).mkv"
+    assert drive.library_files() == ["Movies/The Matrix (1999)/The Matrix (1999).mkv"]
+    assert_hardlinked(src, dst)
+    assert os.stat(src).st_ino == os.stat(dst).st_ino
+    assert src.exists(), "source must stay in place for seeding"
+
+
+def test_folder_wrapped_movie_with_subtitles_and_junk(drive):
+    root = "Inception.2010.2160p.WEB-DL.DDP5.1"
+    video = drive.make(f"{root}/inception-2160p.mkv")           # no year: folder name is used
+    sub_en = drive.make(f"{root}/Inception.2010.2160p.WEB-DL.en.srt")
+    sub_es = drive.make(f"{root}/Subs/3_Spanish.srt")            # year only on torrent folder
+    sub_fr = drive.make(f"{root}/Subs/French.ass")
+    drive.make(f"{root}/Sample/inception-sample.mkv")
+    drive.make(f"{root}/inception.sample.mkv")
+    drive.make(f"{root}/Featurettes/Making.Of.Inception.2010.mkv")
+    drive.make(f"{root}/inception-trailer.mp4")
+    drive.make(f"{root}/.DS_Store")
+    drive.make(f"{root}/._inception-2160p.mkv")
+    drive.make(f"{root}/Subs/._French.ass")
+    drive.make(f"{root}/Inception.nfo")
+
+    assert cli.main(drive.args(drive.downloads / root)) == 0  # no category -> auto-detect movie
+
+    folder = drive.movies / "Inception (2010)"
+    assert drive.library_files() == [
+        "Movies/Inception (2010)/Inception (2010).en.srt",
+        "Movies/Inception (2010)/Inception (2010).es.srt",
+        "Movies/Inception (2010)/Inception (2010).fr.ass",
+        "Movies/Inception (2010)/Inception (2010).mkv",
+    ]
+    for src, name in [(video, "Inception (2010).mkv"), (sub_en, "Inception (2010).en.srt"),
+                      (sub_es, "Inception (2010).es.srt"), (sub_fr, "Inception (2010).fr.ass")]:
+        assert_hardlinked(src, folder / name)
+
+
+def test_multi_disc_movie_gets_kodi_stacking_names(drive):
+    root = "Old.Epic.1962.DVDRip"
+    cd1 = drive.make(f"{root}/Old.Epic.1962.CD1.avi")
+    cd2 = drive.make(f"{root}/Old.Epic.1962.CD2.avi")
+    assert cli.main(drive.args(drive.downloads / root, category="movies")) == 0
+    folder = drive.movies / "Old Epic (1962)"
+    assert_hardlinked(cd1, folder / "Old Epic (1962)-cd1.avi")
+    assert_hardlinked(cd2, folder / "Old Epic (1962)-cd2.avi")
+
+
+# ---------------------------------------------------------------------------
+# TV
+# ---------------------------------------------------------------------------
+def test_multi_episode_tv_pack(drive):
+    root = "The.Office.US.S02.1080p.WEB-DL.x264"
+    e1 = drive.make(f"{root}/The.Office.US.S02E01.1080p.WEB-DL.mkv")
+    e23 = drive.make(f"{root}/The.Office.US.S02E02E03.1080p.WEB-DL.mkv")
+    e46 = drive.make(f"{root}/The.Office.US.S02E04-E06.1080p.WEB-DL.mkv")
+    sub = drive.make(f"{root}/Subs/The.Office.US.S02E01/2_English.srt")
+    drive.make(f"{root}/The.Office.US.S02E01.sample.mkv")
+    drive.make(f"{root}/._The.Office.US.S02E01.1080p.WEB-DL.mkv")
+    drive.make(f"{root}/.DS_Store")
+
+    assert cli.main(drive.args(drive.downloads / root)) == 0  # auto-detected as TV
+
+    season = drive.tv / "The Office US" / "Season 02"
+    assert drive.library_files() == [
+        "TV Shows/The Office US/Season 02/The Office US - S02E01.en.srt",
+        "TV Shows/The Office US/Season 02/The Office US - S02E01.mkv",
+        "TV Shows/The Office US/Season 02/The Office US - S02E02E03.mkv",
+        "TV Shows/The Office US/Season 02/The Office US - S02E04E05E06.mkv",
+    ]
+    assert_hardlinked(e1, season / "The Office US - S02E01.mkv")
+    assert_hardlinked(e23, season / "The Office US - S02E02E03.mkv")
+    assert_hardlinked(e46, season / "The Office US - S02E04E05E06.mkv")
+    assert_hardlinked(sub, season / "The Office US - S02E01.en.srt")
+
+
+def test_single_episode_file_with_tv_category(drive):
+    src = drive.make("Severance.S02E01.Hello.Ms.Cobel.2160p.ATVP.WEB-DL.mkv")
+    assert cli.main(drive.args(src, category="TVShows")) == 0
+    assert_hardlinked(src, drive.tv / "Severance" / "Season 02" / "Severance - S02E01.mkv")
+
+
+def test_episode_titles_from_metadata_lookup(drive):
+    root = drive.downloads / "Show.Name.S01.720p"
+    src = drive.make("Show.Name.S01.720p/Show.Name.S01E01E02.720p.mkv")
+    cfg = OrganizerConfig(
+        movies_dest=drive.movies, tv_dest=drive.tv,
+        episode_lookup=lambda show: {(1, 1): "Pilot", (1, 2): "Who: Are/You?"},
+    )
+    report = organize(Torrent(root, name=root.name), cfg)
+    assert report.media_type == "tv"
+    assert_hardlinked(src, drive.tv / "Show Name" / "Season 01" / "Show Name - S01E01E02 - Pilot & Who AreYou.mkv")
+
+
+# ---------------------------------------------------------------------------
+# Linking semantics
+# ---------------------------------------------------------------------------
+def test_rerun_is_idempotent(drive):
+    src = drive.make("Heat.1995.1080p.mkv")
+    assert cli.main(drive.args(src)) == 0
+    report = organize(Torrent(src, name=src.name), OrganizerConfig(drive.movies, drive.tv))
+    assert [o.status.value for o in report.outcomes] == ["already-linked"]
+
+
+def test_never_overwrites_without_force(drive):
+    src = drive.make("Heat.1995.1080p.mkv", b"new")
+    dst = drive.movies / "Heat (1995)" / "Heat (1995).mkv"
+    dst.parent.mkdir(parents=True)
+    dst.write_bytes(b"precious existing file")
+
+    assert cli.main(drive.args(src)) == 0
+    assert dst.read_bytes() == b"precious existing file"
+    assert os.stat(src).st_ino != os.stat(dst).st_ino
+
+    assert cli.main(drive.args(src, "--force")) == 0
+    assert_hardlinked(src, dst)
+    assert dst.read_bytes() == b"new"
+    assert not list(dst.parent.glob(".*.tmp")), "temporary link left behind"
+
+
+def test_dry_run_touches_nothing(drive):
+    src = drive.make("Some.Show.S01.1080p/Some.Show.S01E01.mkv")
+    drive.make("Heat.1995.1080p.mkv")
+    assert cli.main(drive.args(src.parent, "--dry-run")) == 0
+    assert cli.main(drive.args(drive.downloads / "Heat.1995.1080p.mkv", "--dry-run")) == 0
+    assert not drive.kodi.exists()
+    log_text = drive.log.read_text()
+    assert "[dry-run] would link" in log_text
+    assert "Some Show - S01E01.mkv" in log_text
+
+
+def test_exdev_falls_back_to_symlink(drive, monkeypatch):
+    src = drive.make("Heat.1995.1080p.mkv")
+
+    def cross_device(*_a, **_k):
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    monkeypatch.setattr(linker.os, "link", cross_device)
+    assert cli.main(drive.args(src)) == 0
+
+    dst = drive.movies / "Heat (1995)" / "Heat (1995).mkv"
+    assert dst.is_symlink()
+    assert Path(os.readlink(dst)) == src
+    assert dst.read_bytes() == src.read_bytes()
+    assert "falling back to symlink" in drive.log.read_text()
+
+
+def test_other_link_errors_are_reported_not_symlinked(drive, monkeypatch):
+    src = drive.make("Heat.1995.1080p.mkv")
+
+    def denied(*_a, **_k):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(linker.os, "link", denied)
+    assert cli.main(drive.args(src)) == 1
+    assert drive.library_files() == []
+
+
+def test_clean_orphans_removes_links_for_deleted_torrents(drive):
+    keep = drive.make("Heat.1995.1080p.mkv")
+    gone = drive.make("Alien.1979.1080p.mkv")
+    assert cli.main(drive.args(keep)) == 0
+    assert cli.main(drive.args(gone)) == 0
+    manual = drive.movies / "Manual (2000)" / "Manual (2000).mkv"
+    manual.parent.mkdir(parents=True)
+    manual.write_bytes(b"added by hand")
+
+    gone.unlink()  # torrent removed with data in qBittorrent
+    assert cli.main(drive.args(keep, "--clean-orphans")) == 0
+
+    assert not (drive.movies / "Alien (1979)").exists()
+    assert (drive.movies / "Heat (1995)" / "Heat (1995).mkv").exists()
+    assert manual.exists(), "unmapped files must never be deleted"
+
+
+# ---------------------------------------------------------------------------
+# macOS / CLI edge cases
+# ---------------------------------------------------------------------------
+def test_unmounted_volume_exits_cleanly(drive):
+    src = drive.make("Heat.1995.1080p.mkv")
+    rc = cli.main(drive.args(src, "--volume", "/Volumes/__kmo_definitely_not_mounted__"))
+    assert rc == 0
+    assert not drive.kodi.exists()
+    assert "is not mounted" in drive.log.read_text()
+
+
+def test_unmounted_volume_autodetected_from_kodi_root(drive):
+    src = drive.make("Heat.1995.1080p.mkv")
+    args = drive.args(src)
+    args[args.index("--kodi-root") + 1] = "/Volumes/__kmo_missing_drive__/Kodi"
+    assert cli.main(args) == 0
+    assert "/Volumes/__kmo_missing_drive__ is not mounted" in drive.log.read_text()
+    assert not Path("/Volumes/__kmo_missing_drive__").exists()
+
+
+def test_content_path_from_save_path_and_name(drive):
+    src = drive.make("Heat.1995.1080p.mkv")
+    args = drive.args(src)
+    args[args.index("--content-path") + 1] = ""  # only %D + %N available
+    assert cli.main(args) == 0
+    assert_hardlinked(src, drive.movies / "Heat (1995)" / "Heat (1995).mkv")
+
+
+def test_missing_content_path_is_not_fatal(drive):
+    assert cli.main(drive.args(drive.downloads / "does-not-exist")) == 0
+    assert "does not exist" in drive.log.read_text()
+
+
+def test_missing_kodi_root_is_usage_error(drive):
+    src = drive.make("Heat.1995.1080p.mkv")
+    args = drive.args(src)
+    i = args.index("--kodi-root")
+    del args[i:i + 2]
+    assert cli.main(args) == 2
+
+
+def test_config_file_supplies_kodi_root(drive, tmp_path):
+    src = drive.make("Heat.1995.1080p.mkv")
+    config = tmp_path / "config.toml"
+    config.write_text(f'kodi_root = "{drive.kodi}"\nfetch_metadata = false\n')
+    args = drive.args(src)
+    i = args.index("--kodi-root")
+    del args[i:i + 2]
+    assert cli.main([*args, "--config", str(config)]) == 0
+    assert_hardlinked(src, drive.movies / "Heat (1995)" / "Heat (1995).mkv")
+
+
+def test_rotating_log_file_is_written(drive):
+    src = drive.make("Heat.1995.1080p.mkv")
+    cli.main(drive.args(src))
+    text = drive.log.read_text()
+    assert "kodi-organize" in text and "Hardlinked:" in text and "Finished:" in text
+
+
+def test_volume_root_detection(monkeypatch):
+    from kodi_media_organizer import platform_mac as pm
+
+    assert pm.volume_root("/Volumes/MediaDrive/Kodi/Movies") == Path("/Volumes/MediaDrive")
+    assert pm.volume_root("/Users/me/Downloads") is None
+    monkeypatch.setattr(pm.os.path, "ismount", lambda p: str(p) == "/Volumes/MediaDrive")
+    assert pm.unmounted_volumes(["/Volumes/MediaDrive/Kodi", "/Volumes/MediaDrive/Downloads/x"]) == []
+    assert pm.unmounted_volumes(["/Volumes/Other/Kodi"]) == [Path("/Volumes/Other")]
+
+
+def test_orphan_cleanup_runs_automatically_on_every_download(drive):
+    """Deleting an old movie or TV torrent automatically cleans its Kodi link on the next download."""
+    old_movie = drive.make("Alien.1979.1080p.mkv")
+    old_ep = drive.make("Severance.S01.1080p/Severance.S01E01.mkv")
+    assert cli.main(drive.args(old_movie)) == 0
+    assert cli.main(drive.args(old_ep.parent)) == 0
+
+    # Leave Finder .DS_Store and AppleDouble ._* litter in the old folders
+    (drive.movies / "Alien (1979)" / ".DS_Store").write_bytes(b"junk")
+    (drive.tv / "Severance" / "Season 01" / "._Severance - S01E01.mkv").write_bytes(b"junk")
+
+    # Simulate deleting both torrents + data in qBittorrent
+    old_movie.unlink()
+    old_ep.unlink()
+
+    # Next unrelated download arrives — no --clean-orphans flag needed!
+    new_movie = drive.make("Heat.1995.1080p.mkv")
+    assert cli.main(drive.args(new_movie)) == 0
+
+    assert not (drive.movies / "Alien (1979)").exists()
+    assert not (drive.tv / "Severance").exists()
+    assert_hardlinked(new_movie, drive.movies / "Heat (1995)" / "Heat (1995).mkv")
+
+
+def test_no_clean_orphans_flag_skips_cleanup(drive):
+    old_movie = drive.make("Alien.1979.1080p.mkv")
+    assert cli.main(drive.args(old_movie)) == 0
+    old_movie.unlink()
+
+    new_movie = drive.make("Heat.1995.1080p.mkv")
+    assert cli.main(drive.args(new_movie, "--no-clean-orphans")) == 0
+    assert (drive.movies / "Alien (1979)" / "Alien (1979).mkv").exists()
+
+
+def test_broken_symlinks_are_cleaned_automatically(drive, monkeypatch):
+    src = drive.make("Alien.1979.1080p.mkv")
+    monkeypatch.setattr(linker.os, "link", lambda *_: (_ for _ in ()).throw(OSError(errno.EXDEV, "EXDEV")))
+    assert cli.main(drive.args(src)) == 0
+    dst = drive.movies / "Alien (1979)" / "Alien (1979).mkv"
+    assert dst.is_symlink()
+
+    src.unlink()
+    assert cli.main(["--cleanup-only", "--kodi-root", str(drive.kodi),
+                     "--log-file", str(drive.log), "--lock-file", str(drive.lock)]) == 0
+    assert not (drive.movies / "Alien (1979)").exists()
+
+
+def test_rebuild_mappings_recovers_orphan_tracking(drive):
+    src = drive.make("Heat.1995.1080p.mkv")
+    assert cli.main(drive.args(src)) == 0
+    mapping_file = drive.movies / ".organizer_links_movies.json"
+    mapping_file.unlink()  # simulate lost mapping file
+
+    assert cli.main(["--rebuild-mappings", "--downloads-dir", str(drive.downloads),
+                     "--kodi-root", str(drive.kodi), "--log-file", str(drive.log),
+                     "--lock-file", str(drive.lock)]) == 0
+    assert mapping_file.exists()
+
+    src.unlink()
+    assert cli.main(["--cleanup-only", "--kodi-root", str(drive.kodi),
+                     "--log-file", str(drive.log), "--lock-file", str(drive.lock)]) == 0
+    assert not (drive.movies / "Heat (1995)").exists()
+
+
+def test_superseded_link_is_migrated_cleanly(drive):
+    root = drive.downloads / "Show.Name.S01.1080p"
+    src = drive.make("Show.Name.S01.1080p/Show.Name.S01E01.mkv")
+
+    # First run without metadata
+    organize(Torrent(root, name=root.name), OrganizerConfig(drive.movies, drive.tv, fetch_metadata=False))
+    old_dst = drive.tv / "Show Name" / "Season 01" / "Show Name - S01E01.mkv"
+    assert old_dst.exists()
+
+    # Second run with metadata -> old link is automatically replaced by the titled one
+    organize(
+        Torrent(root, name=root.name),
+        OrganizerConfig(drive.movies, drive.tv, episode_lookup=lambda _: {(1, 1): "Pilot"}),
+    )
+    new_dst = drive.tv / "Show Name" / "Season 01" / "Show Name - S01E01 - Pilot.mkv"
+    assert not old_dst.exists()
+    assert_hardlinked(src, new_dst)
+
+
+def test_forced_and_sdh_subtitles_coexist_without_collision(drive):
+    root = "Dune.Part.Two.2024.2160p.WEB-DL"
+    drive.make(f"{root}/Dune.Part.Two.2024.2160p.mkv")
+    s_en = drive.make(f"{root}/Subs/English.srt")
+    s_forced = drive.make(f"{root}/Subs/English.Forced.srt")
+    s_sdh = drive.make(f"{root}/Subs/English.SDH.srt")
+    s_ro = drive.make(f"{root}/Subs/Romanian.srt")
+
+    assert cli.main(drive.args(drive.downloads / root)) == 0
+    folder = drive.movies / "Dune Part Two (2024)"
+    assert_hardlinked(s_en, folder / "Dune Part Two (2024).en.srt")
+    assert_hardlinked(s_forced, folder / "Dune Part Two (2024).en.forced.srt")
+    assert_hardlinked(s_sdh, folder / "Dune Part Two (2024).en.sdh.srt")
+    assert_hardlinked(s_ro, folder / "Dune Part Two (2024).ro.srt")
+
+
+def test_wait_for_settle_waits_for_qb_rename(drive):
+    import threading
+    import time
+    from kodi_media_organizer.platform_mac import wait_for_settle
+
+    folder = drive.downloads / "Movie.2024.1080p"
+    part = drive.make("Movie.2024.1080p/Movie.2024.1080p.mkv.!qB")
+
+    def finish():
+        time.sleep(0.15)
+        part.rename(folder / "Movie.2024.1080p.mkv")
+
+    t = threading.Thread(target=finish)
+    t.start()
+    try:
+        assert wait_for_settle(folder, timeout=2.0, poll=0.05) is True
+        assert (folder / "Movie.2024.1080p.mkv").exists()
+    finally:
+        t.join()
+
+
+def test_doctor_succeeds_and_prints_command(drive, capsys):
+    rc = cli.main(["--doctor", "--kodi-root", str(drive.kodi), "--downloads-dir", str(drive.downloads),
+                   "--no-log-file"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Hardlink probe succeeded (shared inode: True)" in out
+    assert "same volume" in out
+    assert '--content-path "%F"' in out
+
+
+def test_kodi_rpc_triggers_scan_and_clean(drive, monkeypatch):
+    import json as _json
+
+    calls = []
+
+    class FakeResp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    def fake_urlopen(req, timeout=3.0):
+        calls.append(_json.loads(req.data.decode())["method"])
+        return FakeResp()
+
+    from kodi_media_organizer import platform_mac as pm
+    monkeypatch.setattr(pm.urllib.request, "urlopen", fake_urlopen)
+
+    old = drive.make("Alien.1979.1080p.mkv")
+    assert cli.main(drive.args(old)) == 0
+    old.unlink()
+
+    new = drive.make("Heat.1995.1080p.mkv")
+    assert cli.main(drive.args(new, "--kodi-rpc-url", "http://127.0.0.1:8080/jsonrpc")) == 0
+    assert calls == ["VideoLibrary.Scan", "VideoLibrary.Clean"]
+

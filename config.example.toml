@@ -1,0 +1,36 @@
+# Copy to ~/.config/kodi-media-organizer/config.toml
+# Precedence: CLI flags > KODI_ORGANIZER_* environment variables > this file.
+
+# Kodi library root on the SAME APFS volume as your qBittorrent downloads.
+kodi_root = "/Volumes/MediaDrive/Kodi"
+
+# Optional: your qBittorrent Downloads folder (used by --doctor and --rebuild-mappings).
+# downloads_dir = "/Volumes/MediaDrive/Downloads"
+
+# Optional overrides (defaults: <kodi_root>/Movies and "<kodi_root>/TV Shows").
+# movies_dest = "/Volumes/MediaDrive/Kodi/Movies"
+# tv_dest     = "/Volumes/MediaDrive/Kodi/TV Shows"
+
+# Volume that must be mounted before anything runs (auto-detected from /Volumes/... paths).
+# volume = "/Volumes/MediaDrive"
+
+# Look up episode titles on TVMaze ("Show - S01E01 - Pilot.mkv").
+fetch_metadata = true
+
+# Automatically clean stale library links, broken symlinks, and empty folders on EVERY run
+# (only removes links this tool created; manually added files are never touched).
+clean_orphans = true
+
+# Optional: automatically tell Kodi to scan new items & clean removed ones via JSON-RPC.
+# Enable in Kodi: Settings -> Services -> Control -> Allow remote control via HTTP.
+# kodi_rpc_url = "http://localhost:8080/jsonrpc"
+# kodi_rpc_user = "kodi"
+# kodi_rpc_password = ""
+
+# Optional: show a macOS notification banner after each finished torrent.
+notify = false
+
+# Folder/torrent show name -> TVMaze search term
+[show_name_overrides]
+"That Night (2026)" = "Esa noche"
+"Star Wars Maul Shadow Lord" = "Star Wars: Maul - Shadow Lord"

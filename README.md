@@ -1,183 +1,199 @@
 # Kodi Media Organizer
 
-![Windows](https://img.shields.io/badge/Windows-optimized-0078D4?logo=windows&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
-![Build](https://img.shields.io/badge/Build-PyInstaller-222222)
-![TUI](https://img.shields.io/badge/UI-Textual-2E8B57)
-![Repo](https://img.shields.io/badge/Repo-GitHub-181717?logo=github&logoColor=white)
+![macOS](https://img.shields.io/badge/macOS-APFS%20hardlinks-000000?logo=apple&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-legacy%20TUI-0078D4?logo=windows&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.15%2B-3776AB?logo=python&logoColor=white)
+![uv](https://img.shields.io/badge/managed%20by-uv-DE5FE9)
 
-A Windows-first organizer for Kodi media libraries.
+A qBittorrent post-download hook that builds a clean, Kodi-compatible library from finished torrents.
+It uses **hardlinks**, so qBittorrent keeps seeding the original files and **no disk space is duplicated**.
 
-This app watches your download layout and builds a clean Kodi library structure using hard links.
+| Platform | Location | Notes |
+|---|---|---|
+| **macOS** (this README) | `src/kodi_media_organizer/` | `uv`-managed package that processes the one torrent that just finished |
+| Windows (original) | [`windows/`](windows/README.md) | Textual TUI + `QbitMediaHook.exe`, unchanged |
 
-<p align="center">
-  <img src="app.ico" alt="Kodi Media Organizer icon" width="128" height="128" />
-</p>
+---
 
-It uses a root-layout like this:
+## How it works
 
-- `Movies/` for movie downloads
-- `TVShows/` for TV downloads
-- `KodiLibrary/Movies/` and `KodiLibrary/TVShows/` as Kodi-friendly destinations
-
-It ships as a polished terminal UI with buttons and live logs, plus a qBittorrent hook for automatic runs after downloads finish.
-
-## Features
-
-- Windows-first and executable-friendly
-- Beautiful TUI with buttons, hotkeys, and live logs
-- Organize movies into `KodiLibrary/Movies`
-- Organize TV shows into `KodiLibrary/TVShows`
-- Clean orphaned Kodi links after source files are deleted
-- Rebuild mappings when needed
-- qBittorrent completion hook support
-- Windows executable builds with a custom icon
-- Works from any current working directory by auto-detecting the media root
-
-## Tags
-
-<p>
-  <img src="https://img.shields.io/badge/tag-kodi%20organizer-4C8BF5" />
-  <img src="https://img.shields.io/badge/tag-hard%20links-8E44AD" />
-  <img src="https://img.shields.io/badge/tag-qBittorrent-2F8F2F" />
-  <img src="https://img.shields.io/badge/tag-windows-0078D4" />
-  <img src="https://img.shields.io/badge/tag-terminal%20ui-555555" />
-</p>
-
-## One-Step Setup
-
-Use the built-in setup flow to create the whole workspace from scratch:
-
-- `Movies/`
-- `TVShows/`
-- `KodiLibrary/Movies/`
-- `KodiLibrary/TVShows/`
-- `qBittorrent/Movies/`
-- `qBittorrent/TVShows/`
-- `qBittorrent/Incomplete/`
-
-### In the TUI
-
-Click `Setup Workspace` and choose the media root.
-
-### In the CLI
-
-```powershell
-KodiMediaOrganizer.exe --setup --root D:\SHARE
+```
+/Volumes/MediaDrive/                       ← one external APFS NVMe volume
+├── Downloads/                             ← qBittorrent saves + seeds here (untouched)
+│   ├── Inception.2010.2160p.WEB-DL/
+│   │   ├── inception-2160p.mkv
+│   │   └── Subs/English.srt
+│   └── The.Office.US.S02.1080p/
+│       └── The.Office.US.S02E02E03.mkv
+└── Kodi/                                  ← hardlinks: same inodes, zero extra space
+    ├── Movies/
+    │   └── Inception (2010)/
+    │       ├── Inception (2010).mkv
+    │       └── Inception (2010).en.srt
+    └── TV Shows/
+        └── The Office US/
+            └── Season 02/
+                └── The Office US - S02E02E03.mkv
 ```
 
-That creates the full folder structure and saves the workspace config so the app can auto-detect it later.
+When a torrent finishes, qBittorrent runs `kodi-organize` and passes the torrent's details as arguments. The hook then:
 
-If you want qBittorrent to use the new download folders, point its movie and TV category save paths at:
+1. **Checks the drive.** If `/Volumes/MediaDrive` isn't mounted (`os.path.ismount`), it logs a warning and exits with code 0.
+2. **Waits for qBittorrent to finish writing.** If `.!qB` partial files are still being renamed on the external SSD, it waits briefly (up to 5 s, 0 ms when already settled) so nothing is missed.
+3. **Collects media files** (videos plus `.srt` `.sub` `.idx` `.ass` `.ssa`). It ignores `.DS_Store`, AppleDouble `._*` files, hidden folders, `sample` files and folders, extras folders (`Featurettes`, `Extras`, `Behind The Scenes`, `Trailers`, …) and `-trailer`/`-featurette` files.
+4. **Decides Movie or TV** from your `--media-type` override, then the qBittorrent category (`tv`/`show`/`series` vs `movie`/`film`), then `S01E01` / `1x01` / `S01` season-pack patterns. Anything else is treated as a movie.
+5. **Builds Kodi names** using the original Windows rules:
+   * Movie: `Movies/Title (Year)/Title (Year).ext` (handles titles containing years like `Blade Runner 2049 (2017)` and `1917 (2019)`), subtitles `Title (Year).en.srt` / `.en.forced.srt` / `.en.sdh.srt`, multi-disc `Title (Year)-cd1.avi`
+   * TV: `TV Shows/Show/Season 02/Show - S02E05 - Episode Title.ext`. Multi-episode files become `S02E02E03`, and `E04-E06` becomes `E04E05E06`. Episode titles come from TVMaze and can be turned off.
+6. **Links each file** with `os.link`. If that fails with `EXDEV` (different volume), or the filesystem can't hardlink (e.g. exFAT), it falls back to an absolute `os.symlink`.
+   * Existing files are **never overwritten**. A destination that already points at the same inode is reported as `already-linked`. A different file in the way is skipped with a warning unless you pass `--force`, which swaps the link in atomically.
+   * If a source file was previously linked under an older Kodi name (for instance, before TVMaze titles were fetched), the superseded link is automatically migrated so duplicates never pile up.
+7. **Automatically cleans up old links on every run.** Records dst→src in `.organizer_links_movies.json` / `.organizer_links_tv.json` (same format as Windows) and, after every movie or TV download, removes links whose torrent data was deleted, removes broken symlinks, and sweeps empty folders (including leftover `.DS_Store` / `._*` Finder files). Manually added files are never touched. Pass `--no-clean-orphans` to opt out.
+8. **Optional Kodi auto-refresh & notifications.** Set `kodi_rpc_url` in `config.toml` to automatically trigger Kodi's `VideoLibrary.Scan` / `VideoLibrary.Clean` over JSON-RPC, and `notify = true` for macOS notification banners.
 
-- `qBittorrent\Movies`
-- `qBittorrent\TVShows`
+Concurrent completions are serialised with an `fcntl` lock. Everything is logged to `~/Library/Logs/kodi-media-organizer.log`, which rotates at 1 MB and keeps 5 old files.
 
-## Folder Layout
+---
 
-The app expects this structure relative to the detected media root:
+## macOS setup
+
+> [!IMPORTANT]
+> Downloads and the Kodi library **must be on the same volume** for hardlinks to work. Format the drive as **APFS**. exFAT has no hardlinks, so you'd silently get symlinks instead.
+
+### 1. Prepare the drive
+
+Use Disk Utility to erase the drive as **APFS**, named e.g. `MediaDrive`. Then:
+
+```bash
+mkdir -p "/Volumes/MediaDrive/Downloads" "/Volumes/MediaDrive/Kodi/Movies" "/Volumes/MediaDrive/Kodi/TV Shows"
+```
+
+### 2. Install
+
+```bash
+# uv (skip if `uv --version` already works)
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+git clone https://github.com/t0ry003/kodi-media-organizer-app.git ~/kodi-media-organizer-app
+cd ~/kodi-media-organizer-app
+uv python install 3.15
+uv sync                      # creates .venv with Python 3.15 and installs `kodi-organize`
+uv run pytest                # optional: run the test suite
+```
+
+### 3. Configure (optional but recommended)
+
+```bash
+mkdir -p ~/.config/kodi-media-organizer
+cp config.example.toml ~/.config/kodi-media-organizer/config.toml
+# edit kodi_root = "/Volumes/MediaDrive/Kodi"
+```
+
+You can also skip the config file and pass `--kodi-root` on the command line, as in the commands below.
+
+### 4. Verify your setup (`--doctor`) and try a dry run
+
+```bash
+# Check drive mount, APFS format, same-volume hardlinks, and print the exact qBittorrent command:
+~/kodi-media-organizer-app/.venv/bin/kodi-organize --doctor \
+  --kodi-root "/Volumes/MediaDrive/Kodi" \
+  --downloads-dir "/Volumes/MediaDrive/Downloads"
+
+# Test on a real folder without touching anything:
+~/kodi-media-organizer-app/.venv/bin/kodi-organize \
+  --content-path "/Volumes/MediaDrive/Downloads/Some.Movie.2024.1080p.WEB-DL" \
+  --kodi-root "/Volumes/MediaDrive/Kodi" --dry-run -v
+```
+
+### 5. qBittorrent
+
+Open **qBittorrent → Settings… (⌘,) → Downloads**:
+
+* **Default Save Path:** `/Volumes/MediaDrive/Downloads`
+* Optional categories, e.g. `Movies` → `/Volumes/MediaDrive/Downloads/Movies` and `TV Shows` → `/Volumes/MediaDrive/Downloads/TV Shows`. Categories make Movie/TV detection definitive.
+* Tick **Run external program → Run on torrent finished**. Older versions call it "Run external program on torrent finished/completion". Paste **one** of these commands, replacing `/Users/YOU` with your home folder (`echo $HOME`):
+
+**Recommended**: call the venv's entry point directly. It's fast, needs no network, and doesn't depend on `PATH`:
 
 ```text
-<media-root>/
-  Movies/
-  TVShows/
-  KodiLibrary/
-    Movies/
-    TVShows/
+/Users/YOU/kodi-media-organizer-app/.venv/bin/kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
 ```
 
-By default, the app auto-detects the media root by looking for `Movies` and `TVShows` folders near the app location or executable. You can also set `KODI_MEDIA_ROOT` explicitly if needed.
+**Alternative**: go through `uv`. Use the absolute path, because GUI apps don't inherit your shell `PATH`:
 
-## Running the TUI
-
-### From source
-
-```powershell
-py -3 media_manager_app.py
+```text
+/Users/YOU/.local/bin/uv run --project /Users/YOU/kodi-media-organizer-app --frozen --quiet kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
 ```
 
-### From the built executable
+Orphan cleanup runs **automatically on every run**. Add `--no-clean-orphans` to disable it, `--no-metadata` to skip TVMaze lookups, or `--notify` for macOS notification banners.
 
-```powershell
-.\dist\KodiMediaOrganizer.exe
+> [!NOTE]
+> The first time the hook touches the external drive, macOS may ask whether **qBittorrent** may access files on a removable volume. Click **Allow**. Child processes inherit qBittorrent's permission. If you clicked *Don't Allow*, enable it in **System Settings → Privacy & Security → Files and Folders → qBittorrent → Removable Volumes**.
+
+### 6. Kodi
+
+Add two video sources: `/Volumes/MediaDrive/Kodi/Movies` (content **Movies**) and `/Volumes/MediaDrive/Kodi/TV Shows` (content **TV shows**). If Kodi runs on another device, share `/Volumes/MediaDrive/Kodi` via SMB.
+
+---
+
+## CLI reference
+
+| Flag | qBittorrent | Description |
+|---|---|---|
+| `--content-path`, `--path`, `-F` | `%F` | File (single-file torrent) or folder to process |
+| `--name`, `-N` | `%N` | Torrent name, used as a fallback for title/year and the show name |
+| `--category`, `-L` | `%L` | Category, which takes priority for Movie/TV detection |
+| `--save-path`, `-D` | `%D` | Used with `%N` when `%F`/`%R` are empty |
+| `--root-path`, `-R` | `%R` | Used when `%F` is empty |
+| `--kodi-root` | | Library root; also `KODI_ORGANIZER_KODI_ROOT` or `kodi_root` in config |
+| `--movies-dest` / `--tv-dest` | | Override `<root>/Movies` / `<root>/TV Shows` |
+| `--volume` | | Volume that must be mounted (auto-detected from `/Volumes/<X>/…` paths) |
+| `--media-type auto\|movie\|tv` | | Skip auto-detection |
+| `--dry-run`, `-n` | | Log only; create nothing (not even folders) |
+| `--force` | | Replace existing destination files (atomic) |
+| `--no-metadata` | | Don't query TVMaze for episode titles |
+| `--clean-orphans` / `--no-clean-orphans` | | Clean stale links, broken symlinks & empty folders on every run (default: **on**) |
+| `--cleanup-only` | | Run orphan cleanup & empty-folder sweep without a torrent path |
+| `--rebuild-mappings` | | Rebuild `.organizer_links_*.json` by matching inodes against `--downloads-dir` |
+| `--doctor` | | Verify mount, APFS hardlink probe, same-volume check, and print qBittorrent command |
+| `--kodi-rpc-url URL` | | Trigger Kodi `VideoLibrary.Scan` / `VideoLibrary.Clean` over JSON-RPC |
+| `--notify` | | Post a macOS notification banner when finished |
+| `--settle-timeout SEC` | | Seconds to wait for `.!qB` file renames to finish (default: `5`) |
+| `--log-file PATH` / `--no-log-file` | | Default `~/Library/Logs/kodi-media-organizer.log` |
+| `--config PATH` | | Default `~/.config/kodi-media-organizer/config.toml` |
+| `-v` / `-q` | | More / less console output (the file log is always DEBUG) |
+
+Exit codes: `0` for success or a clean skip (drive unmounted, nothing to do), `1` if a link failed or an unexpected error occurred, and `2` for a configuration error.
+
+## Debugging silent runs
+
+```bash
+tail -f ~/Library/Logs/kodi-media-organizer.log     # or open it in Console.app
 ```
 
-## CLI mode
+Every run logs the arguments qBittorrent passed, the detected type, and each link, along with the reason for every skipped file.
 
-The executable and source app both support command-line flags.
+| Symptom | Fix |
+|---|---|
+| `Volume /Volumes/MediaDrive is not mounted` | Reconnect the drive, then right-click the torrent → *Force recheck* (completion re-runs the hook). You can also run the command by hand. |
+| `falling back to symlink` | Downloads and library are on different volumes, or the drive is exFAT. Move both onto one APFS volume. |
+| `Skipped (a different file already exists…)` | A different file already has that name. Re-run with `--force` if you want to replace it. |
+| `Could not find 'Title (Year)'` | The name has no year. Rename the torrent in qBittorrent (`%N`) to include `(Year)` and re-run. |
+| Nothing in the log at all | Check the qBittorrent command path (`ls -l /Users/YOU/kodi-media-organizer-app/.venv/bin/kodi-organize`) and the Removable Volumes permission. |
 
-Run everything:
+## Development
 
-```powershell
-KodiMediaOrganizer.exe --run-all
+```bash
+uv sync
+uv run pytest -v
 ```
 
-Cleanup only:
+The tests build a fake `Volumes/MediaDrive/{Downloads,Kodi}` tree in a temp directory. They cover single-file movies, folder-wrapped movies with subtitles, multi-episode TV packs, inode equality (`st_ino`), the `EXDEV` symlink fallback, `--force`, `--dry-run`, macOS junk files, unmounted volumes and orphan cleanup.
 
-```powershell
-KodiMediaOrganizer.exe --cleanup-only
-```
+## Windows
 
-Rebuild mappings:
+The original Windows TUI, PyInstaller build and `QbitMediaHook.exe` are in [`windows/`](windows/README.md) and haven't been changed. Run its scripts from inside that folder (e.g. `cd windows && build.bat`).
 
-```powershell
-KodiMediaOrganizer.exe --rebuild-mappings
-```
+## License
 
-Dry-run cleanup:
-
-```powershell
-KodiMediaOrganizer.exe --cleanup-only --dry-run
-```
-
-## qBittorrent integration
-
-Use the hook executable after torrent completion:
-
-```powershell
-QbitMediaHook.exe --path "%F" --name "%N" --category "%L" --always-clean
-```
-
-Recommended qBittorrent setup:
-
-- Go to `Tools` -> `Options` -> `Downloads`
-- Enable `Run external program on torrent completion`
-- Paste the command above
-
-The hook auto-detects whether the completed torrent belongs to `Movies` or `TVShows`, runs the correct organizer, and then performs cleanup.
-
-## Build
-
-The included `build.bat` will:
-
-- Create a `.venv` if missing
-- Install dependencies from `requirements.txt`
-- Build both executables with PyInstaller
-- Apply the custom app icon
-
-Run:
-
-```powershell
-build.bat
-```
-
-Outputs:
-
-- `dist\KodiMediaOrganizer.exe`
-- `dist\QbitMediaHook.exe`
-
-## Customization
-
-If your media folders live somewhere else, set:
-
-```powershell
-set KODI_MEDIA_ROOT=D:\SHARE
-```
-
-Then run the app or executable again.
-
-## Notes
-
-- The app uses hard links, so the source and destination must be on the same drive.
-- The icon used by the executables is `app.ico`.
-- Mapping files are stored inside the `KodiLibrary` folders to support orphan cleanup.
+MIT, see [LICENSE](LICENSE).
