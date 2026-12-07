@@ -84,36 +84,32 @@ Downloading torrents directly into Kodi breaks scrapers with messy release names
 > [!IMPORTANT]
 > Keep `Downloads/` and `Kodi/` on the **same APFS volume** so hardlinks work with zero duplicated space. *(exFAT does not support hardlinks and will fall back to symlinks.)*
 
-### 1. Install with `uv`
+### 1. One-Line Install (puts `kodi-tui` & `kodi-organize` on your `PATH`)
 
 ```bash
-# Install uv if you don't have it yet
-curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.sh | sh
+```
 
+*(Already have `uv`? Run `uv tool install --python 3.15 git+https://github.com/t0ry003/kodi-media-organizer-app.git` directly.)*
+
+<details>
+<summary>Or install from a local git clone (for development)</summary>
+
+```bash
 git clone https://github.com/t0ry003/kodi-media-organizer-app.git ~/Repositories/kodi-media-organizer-app
 cd ~/Repositories/kodi-media-organizer-app
-uv python install 3.15
-uv sync
+./install.sh
 ```
 
-*(Optional)* Link `kodi-tui` and `kodi-organize` onto your `PATH`:
+</details>
 
-```bash
-ln -sf ~/Repositories/kodi-media-organizer-app/.venv/bin/kodi-tui ~/.local/bin/kodi-tui
-ln -sf ~/Repositories/kodi-media-organizer-app/.venv/bin/kodi-organize ~/.local/bin/kodi-organize
-```
-
-### 2. Run the TUI & One-Click Setup
+### 2. Launch `kodi-tui` — Built-in Interactive Setup Guide
 
 ```bash
 kodi-tui
-# or: uv run kodi-tui
 ```
 
-Press **`4` (Setup Workspace)** inside the TUI, enter your external SSD path (e.g. `/Volumes/MediaDrive`), and it will:
-1. Create `Downloads/`, `Kodi/Movies/`, and `Kodi/TV Shows/`
-2. Save `~/.config/kodi-media-organizer/config.toml`
-3. Copy your ready-to-paste qBittorrent hook command directly to your clipboard!
+On first launch, `kodi-tui` automatically opens its built-in **Setup Guide** tab (`8`) with live checkmarks, a 1-click **`⚙ Pick SSD`** button, **`⇣ Add to PATH`**, and **`⎘ Copy qBit Cmd`** (which copies the exact personalized qBittorrent hook command straight to your clipboard).
 
 Press **`5` (Run Doctor)** anytime to verify your drive mount, APFS filesystem, same-volume inode check, and permissions.
 
@@ -128,7 +124,7 @@ Open **qBittorrent → Settings (`⌘,`) → Downloads**:
 3. Paste this command *(replace `/Users/YOU` and `MediaDrive` — or press **`7`** in `kodi-tui` to copy yours automatically)*:
 
 ```text
-/Users/YOU/Repositories/kodi-media-organizer-app/.venv/bin/kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
+/Users/YOU/.local/bin/kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
 ```
 
 <details>
@@ -237,7 +233,7 @@ uv sync
 uv run pytest -v
 ```
 
-The test suite (**79 tests**) simulates `/Volumes/MediaDrive/{Downloads,Kodi}` and verifies single-file movies, folder-wrapped movies with `.forced`/`.sdh` subtitles, multi-episode TV packs, inode equality (`st_ino`), `EXDEV` symlink fallback, `--force`, `--dry-run`, `.DS_Store`/`._*` filtering, `.!qB` settle wait, unmounted drives, automatic orphan cleanup, Kodi JSON-RPC, and headless TUI layout geometry.
+The test suite (**81 tests**) simulates `/Volumes/MediaDrive/{Downloads,Kodi}` and verifies single-file movies, folder-wrapped movies with `.forced`/`.sdh` subtitles, multi-episode TV packs, inode equality (`st_ino`), `EXDEV` symlink fallback, `--force`, `--dry-run`, `.DS_Store`/`._*` filtering, `.!qB` settle wait, unmounted drives, automatic orphan cleanup, Kodi JSON-RPC, PATH installer, and headless TUI layout geometry.
 
 ---
 

@@ -3,7 +3,12 @@ import asyncio
 from conftest import assert_hardlinked
 
 from kodi_media_organizer.organizer import OrganizerConfig
-from kodi_media_organizer.tui import KodiMediaTUI, initialize_workspace, scan_downloads_folder
+from kodi_media_organizer.tui import (
+    KodiMediaTUI,
+    initialize_workspace,
+    install_to_path,
+    scan_downloads_folder,
+)
 
 
 def test_initialize_workspace_creates_folders_and_config(tmp_path):
@@ -82,3 +87,33 @@ def test_tui_layout_has_no_sidebar_overflow_at_120x34(drive, tmp_path):
                 assert r.width > 0 and r.height > 0, f"{sel} collapsed"
 
     asyncio.run(run())
+
+
+def test_unconfigured_tui_opens_setup_guide_tab(tmp_path):
+    missing_cfg = tmp_path / "does_not_exist.toml"
+
+    async def run():
+        app = KodiMediaTUI(config_path=missing_cfg)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            assert app.query_one("#tabs").active == "tab_guide"
+
+    asyncio.run(run())
+
+
+def test_install_to_path_creates_symlinks_and_updates_zshrc(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "local_bin"
+    zshrc = tmp_path / ".zshrc"
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+
+    linked, updated_rc = install_to_path(bin_dir=bin_dir, shell_rc=zshrc)
+    assert "kodi-tui" in linked
+    assert "kodi-organize" in linked
+    assert (bin_dir / "kodi-tui").is_symlink()
+    assert (bin_dir / "kodi-organize").is_symlink()
+    assert updated_rc is True
+    assert str(bin_dir) in zshrc.read_text()
+
+    # Second run is idempotent and does not duplicate the export line
+    _, updated_again = install_to_path(bin_dir=bin_dir, shell_rc=zshrc)
+    assert updated_again is False

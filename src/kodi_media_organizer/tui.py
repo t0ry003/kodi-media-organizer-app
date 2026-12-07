@@ -11,6 +11,7 @@ import io
 import logging
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -84,10 +85,53 @@ def _detect_default_drive() -> str:
 
 
 def _kodi_organize_executable() -> Path:
+    local_bin = Path.home() / ".local" / "bin" / "kodi-organize"
+    if local_bin.exists() and os.access(local_bin, os.X_OK):
+        return local_bin
     venv_bin = Path(sys.executable).parent / "kodi-organize"
     if venv_bin.exists():
         return venv_bin
     return Path("kodi-organize")
+
+
+def _is_on_path(cmd: str) -> bool:
+    return shutil.which(cmd) is not None or (Path.home() / ".local" / "bin" / cmd).exists()
+
+
+def install_to_path(
+    bin_dir: Path | None = None,
+    shell_rc: Path | None = None,
+) -> tuple[list[str], bool]:
+    """Install ``kodi-tui`` and ``kodi-organize`` symlinks into ``~/.local/bin`` and add to zsh PATH."""
+    target_dir = (bin_dir or (Path.home() / ".local" / "bin")).expanduser()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    src_dir = Path(sys.executable).parent
+
+    linked: list[str] = []
+    for name in ("kodi-tui", "kodi-organize"):
+        src = src_dir / name
+        dst = target_dir / name
+        if not src.exists():
+            continue
+        if dst.exists() or dst.is_symlink():
+            if dst.resolve() == src.resolve():
+                linked.append(name)
+                continue
+            dst.unlink()
+        dst.symlink_to(src)
+        linked.append(name)
+
+    rc_path = (shell_rc or (Path.home() / ".zshrc")).expanduser()
+    updated_rc = False
+    path_entries = os.environ.get("PATH", "").split(os.pathsep)
+    already_in_env = str(target_dir) in path_entries
+    export_line = f'export PATH="{target_dir}:$PATH"'
+    rc_text = rc_path.read_text(encoding="utf-8", errors="replace") if rc_path.is_file() else ""
+    if not already_in_env and str(target_dir) not in rc_text and "$HOME/.local/bin" not in rc_text:
+        prefix = "\n" if rc_text and not rc_text.endswith("\n") else ""
+        rc_path.write_text(rc_text + f"{prefix}# Added by kodi-media-organizer\n{export_line}\n", encoding="utf-8")
+        updated_rc = True
+    return linked, updated_rc
 
 
 def _qbit_command(kodi_root: Path) -> str:
@@ -674,13 +718,44 @@ class KodiMediaTUI(App):
         background: #111827;
     }
 
-    #log, #hook_log_view {
+    #log, #hook_log_view, #guide_view {
         height: 1fr;
         background: #090e1a;
         border: none;
         padding: 0 1;
         overflow-x: hidden;
         overflow-y: auto;
+    }
+
+    #guide_bar {
+        height: 1;
+        margin-bottom: 1;
+        background: #111827;
+    }
+
+    #guide_bar Button {
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 2;
+        margin-right: 1;
+        background: #1e293b;
+        color: #e2e8f0;
+    }
+
+    #guide_bar Button:hover {
+        background: #334155;
+        color: #f8fafc;
+    }
+
+    #guide_bar Button.-guide-primary {
+        background: #0284c7;
+        color: #f8fafc;
+        text-style: bold;
+    }
+
+    #guide_bar Button.-guide-primary:hover {
+        background: #0ea5e9;
     }
 
     #library_table {
@@ -735,6 +810,7 @@ class KodiMediaTUI(App):
         Binding("5", "doctor", "Doctor"),
         Binding("6", "hook_log", "Hook Log"),
         Binding("7", "copy_qbit", "Copy qBit"),
+        Binding("8", "open_guide", "Guide"),
         Binding("c", "clear_log", "Clear"),
         Binding("q", "quit", "Quit"),
     ]
@@ -812,6 +888,12 @@ class KodiMediaTUI(App):
                         yield DataTable(id="library_table", zebra_stripes=True)
                     with TabPane("qBit Hook Log", id="tab_hook"):
                         yield RichLog(id="hook_log_view", wrap=True, highlight=False, markup=True)
+                    with TabPane("Setup Guide", id="tab_guide"):
+                        with Horizontal(id="guide_bar"):
+                            yield Button("⚙ Pick SSD", id="guide_setup", classes="-guide-primary")
+                            yield Button("⎘ Copy qBit Cmd", id="guide_copy")
+                            yield Button("⇣ Add to PATH", id="guide_path")
+                        yield RichLog(id="guide_view", wrap=True, highlight=False, markup=True, auto_scroll=False)
 
         yield Footer()
 
@@ -821,9 +903,12 @@ class KodiMediaTUI(App):
         table.cursor_type = "row"
 
         self._append_log("[bold #38bdf8]Kodi Media Organizer[/] [#64748b]— macOS APFS Hardlink Manager[/]")
-        self._append_log("[#64748b]Press [bold #cbd5e1]1[/] to organize & clean, [bold #cbd5e1]4[/] to setup your SSD, or [bold #cbd5e1]5[/] to run Doctor.[/]")
+        self._append_log("[#64748b]Press [bold #cbd5e1]1[/] to organize & clean, [bold #cbd5e1]4[/] to setup your SSD, or [bold #cbd5e1]8[/] for the Setup Guide.[/]")
         self._refresh_dashboard()
         self._load_hook_log()
+        self._render_setup_guide()
+        if not self._resolve_paths()["kodi_root"]:
+            self.query_one("#tabs", TabbedContent).active = "tab_guide"
         self.set_interval(0.15, self._poll_logs)
         self.set_interval(1.0, self._tick_clock)
 
@@ -901,11 +986,55 @@ class KodiMediaTUI(App):
         for line in lines[-120:]:
             view.write(_style_log_line(line))
 
+    def _render_setup_guide(self) -> None:
+        view = self.query_one("#guide_view", RichLog)
+        view.clear()
+        info = self._resolve_paths()
+        kodi_root: Path | None = info["kodi_root"]
+        downloads_dir = info["downloads_dir"] or Path("/Volumes/MediaDrive/Downloads")
+        movies_dest = info["movies_dest"] or Path("/Volumes/MediaDrive/Kodi/Movies")
+        tv_dest = info["tv_dest"] or Path("/Volumes/MediaDrive/Kodi/TV Shows")
+        eff_kodi = kodi_root or Path("/Volumes/MediaDrive/Kodi")
+
+        ssd_ok = bool(kodi_root) and not unmounted_volumes([kodi_root], info["volume"])
+        path_ok = _is_on_path("kodi-tui") and _is_on_path("kodi-organize")
+        cmd = _qbit_command(eff_kodi)
+
+        s1 = "[bold #34d399]✓ DONE[/]" if ssd_ok else "[bold #fbbf24]○ TODO[/]"
+        s2 = "[bold #34d399]✓ DONE[/]" if path_ok else "[bold #fbbf24]○ OPTIONAL[/]"
+
+        lines = [
+            "[bold #38bdf8]Step 1 — Pick Your External APFS SSD[/]  " + s1,
+            "  [#cbd5e1]Click [bold #f8fafc]⚙ Pick SSD[/] above (or press [bold #38bdf8]4[/]) to create Downloads/ & Kodi/ on one APFS drive.[/]",
+            f"  [#64748b]Current Kodi root:[/] [#e2e8f0]{rich_escape(str(kodi_root or 'Not configured yet'))}[/]",
+            "",
+            "[bold #38bdf8]Step 2 — Add 'kodi-tui' to Your Terminal PATH[/]  " + s2,
+            "  [#cbd5e1]Click [bold #f8fafc]⇣ Add to PATH[/] above so you can launch [bold #f8fafc]kodi-tui[/] from any Terminal window.[/]",
+            "  [#64748b]Or run once:[/] [#94a3b8]curl -LsSf https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.sh | sh[/]",
+            "",
+            "[bold #38bdf8]Step 3 — Connect qBittorrent (Zero-Intervention Auto-Hook)[/]",
+            "  [#cbd5e1]1. Open [bold #f8fafc]qBittorrent → Settings (⌘,) → Downloads[/][/]",
+            f"  [#cbd5e1]2. Set [bold #f8fafc]Default Save Path[/] to:[/] [#38bdf8]{rich_escape(str(downloads_dir))}[/]",
+            "  [#cbd5e1]3. Tick [bold #f8fafc]Run external program → Run on torrent finished[/][/]",
+            "  [#cbd5e1]4. Click [bold #f8fafc]⎘ Copy qBit Cmd[/] (or press [bold #38bdf8]7[/]) and paste this exact command:[/]",
+            f"  [bold #34d399]{rich_escape(cmd)}[/]",
+            "  [#64748b]Note: Click [bold #cbd5e1]Allow[/] if macOS asks qBittorrent for Removable Volumes access.[/]",
+            "",
+            "[bold #38bdf8]Step 4 — Add Video Sources in Kodi[/]",
+            f"  [#cbd5e1]• Movies:   [/][#e2e8f0]{rich_escape(str(movies_dest))}[/]  [#64748b](Set content → Movies)[/]",
+            f"  [#cbd5e1]• TV Shows: [/][#e2e8f0]{rich_escape(str(tv_dest))}[/]  [#64748b](Set content → TV shows)[/]",
+            "  [#64748b]Every finished download hardlinks with 0 B duplicated & auto-cleans deleted torrents.[/]",
+        ]
+        for line in lines:
+            view.write(line)
+
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         if event.pane.id == "tab_hook":
             self._load_hook_log()
         elif event.pane.id == "tab_library":
             self._refresh_dashboard()
+        elif event.pane.id == "tab_guide":
+            self._render_setup_guide()
 
     def _set_busy(self, busy: bool, message: str) -> None:
         self.busy = busy
@@ -963,6 +1092,7 @@ class KodiMediaTUI(App):
             if msg == "__DONE__":
                 self._set_busy(False, "Ready")
                 self._refresh_dashboard()
+                self._render_setup_guide()
                 self._append_log("[#475569]━━━ Done ━━━[/]")
             elif msg:
                 self._append_log(msg)
@@ -976,10 +1106,33 @@ class KodiMediaTUI(App):
             "doctor": self.action_doctor,
             "copy_qbit": self.action_copy_qbit,
             "clear": self.action_clear_log,
+            "guide_setup": self.action_setup,
+            "guide_copy": self.action_copy_qbit,
+            "guide_path": self.action_install_path,
         }
         action = actions.get(event.button.id or "")
         if action:
             action()
+
+    def action_open_guide(self) -> None:
+        self._render_setup_guide()
+        self.query_one("#tabs", TabbedContent).active = "tab_guide"
+
+    def action_install_path(self) -> None:
+        try:
+            linked, updated_rc = install_to_path()
+        except OSError as exc:
+            self.notify(f"Failed to install to PATH: {exc}", severity="error")
+            return
+        if linked:
+            msg = f"Installed {', '.join(linked)} to ~/.local/bin"
+            if updated_rc:
+                msg += " (updated ~/.zshrc — restart terminal)"
+            self.notify(msg, title="PATH Updated")
+            self._append_log(f"[#34d399][OK] {rich_escape(msg)}[/]")
+        else:
+            self.notify("Could not find CLI binaries next to Python executable", severity="warning")
+        self._render_setup_guide()
 
     def _require_configured(self) -> dict[str, Any] | None:
         info = self._resolve_paths()
@@ -1098,12 +1251,13 @@ class KodiMediaTUI(App):
 
     def action_copy_qbit(self) -> None:
         info = self._resolve_paths()
-        if not info["kodi_root"]:
-            self.notify("Configure your SSD first (press 4)", severity="warning")
-            return
-        cmd = _qbit_command(info["kodi_root"])
+        kodi_root = info["kodi_root"] or Path("/Volumes/MediaDrive/Kodi")
+        cmd = _qbit_command(kodi_root)
         if _copy_to_clipboard(cmd):
-            self.notify("Copied qBittorrent command to clipboard!", title="Copied")
+            if info["kodi_root"]:
+                self.notify("Copied qBittorrent command to clipboard!", title="Copied")
+            else:
+                self.notify("Copied template command (pick your SSD via [4] to personalize)", title="Copied")
         self._append_log(f"[bold #38bdf8]qBittorrent command:[/]\n  {rich_escape(cmd)}")
 
     def action_clear_log(self) -> None:
