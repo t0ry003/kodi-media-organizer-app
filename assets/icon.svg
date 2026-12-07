@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172554"/>
+      <stop offset="45%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#090e1a"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#1e293b" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="60" y1="48" x2="196" y2="208" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="mintGrad" x1="88" y1="88" x2="208" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="44%" r="48%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- macOS squircle background -->
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#bg)" stroke="url(#rim)" stroke-width="3"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#glow)"/>
+
+  <!-- Subtle outer Kodi diamond frame -->
+  <rect x="64" y="64" width="128" height="128" rx="22" transform="rotate(45 128 128)"
+        stroke="#1e293b" stroke-width="4" fill="#0b1120" fill-opacity="0.55"/>
+
+  <!-- Top-left & bottom-right Kodi-inspired diamond accents -->
+  <path d="M128 40 L166 78 L128 116 L90 78 Z" fill="url(#cyanGrad)" fill-opacity="0.18" stroke="url(#cyanGrad)" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M128 140 L166 178 L128 216 L90 178 Z" fill="url(#mintGrad)" fill-opacity="0.16" stroke="url(#mintGrad)" stroke-width="3.5" stroke-linejoin="round"/>
+
+  <!-- Interlocking hardlink rings (zero-copy link symbol) -->
+  <g stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Left link (Sky Cyan - Source/qBittorrent) -->
+    <rect x="52" y="104" width="76" height="48" rx="24" stroke="url(#cyanGrad)"/>
+    <!-- Right link (Emerald - Kodi Library) -->
+    <rect x="128" y="104" width="76" height="48" rx="24" stroke="url(#mintGrad)"/>
+  </g>
+
+  <!-- Crisp center media play triangle badge -->
+  <circle cx="128" cy="128" r="24" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
+  <path d="M122 117 L140 128 L122 139 Z" fill="#f8fafc"/>
+
+  <!-- Subtle corner status dots -->
+  <circle cx="128" cy="60" r="4" fill="#38bdf8"/>
+  <circle cx="128" cy="196" r="4" fill="#34d399"/>
+</svg>

@@ -1,219 +1,250 @@
+<div align="center">
+
+<img src="assets/icon.svg" alt="Kodi Media Organizer Icon" width="128" height="128" />
+
 # Kodi Media Organizer
 
-![macOS](https://img.shields.io/badge/macOS-APFS%20hardlinks-000000?logo=apple&logoColor=white)
-![Windows](https://img.shields.io/badge/Windows-legacy%20TUI-0078D4?logo=windows&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.15%2B-3776AB?logo=python&logoColor=white)
-![uv](https://img.shields.io/badge/managed%20by-uv-DE5FE9)
+**Zero-space APFS & NTFS hardlink organizer for qBittorrent → Kodi, with a modern Dark Slate TUI.**
 
-A qBittorrent post-download hook that builds a clean, Kodi-compatible library from finished torrents.
-It uses **hardlinks**, so qBittorrent keeps seeding the original files and **no disk space is duplicated**.
+Keep seeding forever in qBittorrent while Kodi sees a spotless, scraper-ready library — **0 bytes duplicated, zero manual intervention.**
 
-| Platform | Location | Notes |
+<p>
+  <a href="https://github.com/t0ry003/kodi-media-organizer-app/tags"><img src="https://img.shields.io/badge/macOS-APFS%20Hardlinks-0f172a?style=flat-square&logo=apple&logoColor=38bdf8" alt="macOS APFS" /></a>
+  <a href="windows/README.md"><img src="https://img.shields.io/badge/Windows-Legacy%20TUI%20%2B%20EXE-0f172a?style=flat-square&logo=windows&logoColor=38bdf8" alt="Windows" /></a>
+  <img src="https://img.shields.io/badge/Python-3.15%2B-0f172a?style=flat-square&logo=python&logoColor=34d399" alt="Python 3.15+" />
+  <img src="https://img.shields.io/badge/Managed%20by-uv-0f172a?style=flat-square&logo=astral&logoColor=c084fc" alt="uv" />
+  <img src="https://img.shields.io/badge/UI-Textual%20TUI-0f172a?style=flat-square&logoColor=38bdf8" alt="Textual TUI" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=34d399" alt="MIT License" /></a>
+</p>
+
+<p>
+  <a href="#-preview">Preview</a> •
+  <a href="#-why-kodi-media-organizer">Features</a> •
+  <a href="#-quick-start-macos">Quick Start</a> •
+  <a href="#-qbittorrent-auto-hook">qBittorrent Hook</a> •
+  <a href="#-cli-reference">CLI</a> •
+  <a href="windows/README.md">Windows Edition</a>
+</p>
+
+</div>
+
+---
+
+## ✦ Preview
+
+<p align="center">
+  <img src="assets/tui-preview.svg" alt="Kodi Media Organizer Dark Slate TUI Preview" width="100%" />
+</p>
+
+---
+
+## ⚡ Why Kodi Media Organizer?
+
+Downloading torrents directly into Kodi breaks scrapers with messy release names (`2160p.WEB-DL.DDP5.1.Atmos`), while copying files wastes hundreds of gigabytes on your SSD.
+
+**Kodi Media Organizer** bridges qBittorrent and Kodi using **POSIX hardlinks (`os.link`)** on the same external APFS NVMe SSD:
+
+```text
+/Volumes/MediaDrive/                       ← Single external APFS NVMe volume
+├── Downloads/                             ← qBittorrent saves & keeps seeding untouched
+│   ├── Dune.Part.Two.2024.2160p.WEB-DL/
+│   │   ├── Dune.Part.Two.2024.2160p.mkv   ───┐
+│   │   └── Subs/                             │  Same inodes (os.link)
+│   │       ├── English.srt                ───┤  0 bytes duplicated
+│   │       └── English.Forced.srt         ───┤
+│   └── Severance.S02.2160p/                  │
+│       └── Severance.S02E01E02.mkv        ───┼──┐
+└── Kodi/                                     │  │
+    ├── Movies/                               │  │
+    │   └── Dune Part Two (2024)/             │  │
+    │       ├── Dune Part Two (2024).mkv   ◄──┘  │
+    │       ├── Dune Part Two (2024).en.srt      │
+    │       └── Dune Part Two (2024).en.forced.srt
+    └── TV Shows/                                │
+        └── Severance/                           │
+            └── Season 02/                       │
+                └── Severance - S02E01E02 - Hello, Ms. Cobel & Goodbye, Mrs. Selvig.mkv
+```
+
+### Key Features
+
+| | Feature | Details |
 |---|---|---|
-| **macOS** (this README) | `src/kodi_media_organizer/` | `uv`-managed package that processes the one torrent that just finished |
-| Windows (original) | [`windows/`](windows/README.md) | Textual TUI + `QbitMediaHook.exe`, unchanged |
+| 🔗 | **Zero-Space Hardlinks** | Uses APFS `os.link` so source and library share the exact same inode. Falls back to `os.symlink` automatically on `EXDEV` / exFAT. |
+| 🧹 | **Hands-Off Auto-Cleanup** | On **every** finished download, removes stale links whose torrent data was deleted, deletes broken symlinks, and sweeps empty folders (including `.DS_Store` / `._*` litter). Manually added files are never touched. |
+| 🎬 | **Smart Movie & TV Parsing** | Handles titles containing years (`Blade Runner 2049`, `1917`, `2001`), multi-episode packs (`S02E01E02`, `S02E04-E06`, `1x05`), multi-disc stacking (`-cd1`), TVMaze episode titles, and 20+ subtitle languages with `.forced` / `.sdh` tags. |
+| 🖥️ | **Modern Dark Slate TUI** | Launch `kodi-tui` for live KPI cards (APFS mount, library counts, total GB saved), streaming color-coded logs, an interactive Library table, Hook History, and 1-click setup that copies your qBittorrent command straight to clipboard. |
+| 🛡️ | **Built for External SSDs** | Verifies `/Volumes/<Drive>` is actually mounted (`os.path.ismount`), waits briefly for qBittorrent `.!qB` renames to settle, serializes parallel completions with `fcntl.flock`, ignores `.DS_Store`, `._*`, samples & extras, and never overwrites files without `--force`. |
+| 📡 | **Kodi JSON-RPC & Notifications** | Optionally trigger Kodi `VideoLibrary.Scan` / `VideoLibrary.Clean` automatically and show native macOS notifications. |
 
 ---
 
-## How it works
-
-```
-/Volumes/MediaDrive/                       ← one external APFS NVMe volume
-├── Downloads/                             ← qBittorrent saves + seeds here (untouched)
-│   ├── Inception.2010.2160p.WEB-DL/
-│   │   ├── inception-2160p.mkv
-│   │   └── Subs/English.srt
-│   └── The.Office.US.S02.1080p/
-│       └── The.Office.US.S02E02E03.mkv
-└── Kodi/                                  ← hardlinks: same inodes, zero extra space
-    ├── Movies/
-    │   └── Inception (2010)/
-    │       ├── Inception (2010).mkv
-    │       └── Inception (2010).en.srt
-    └── TV Shows/
-        └── The Office US/
-            └── Season 02/
-                └── The Office US - S02E02E03.mkv
-```
-
-When a torrent finishes, qBittorrent runs `kodi-organize` and passes the torrent's details as arguments. The hook then:
-
-1. **Checks the drive.** If `/Volumes/MediaDrive` isn't mounted (`os.path.ismount`), it logs a warning and exits with code 0.
-2. **Waits for qBittorrent to finish writing.** If `.!qB` partial files are still being renamed on the external SSD, it waits briefly (up to 5 s, 0 ms when already settled) so nothing is missed.
-3. **Collects media files** (videos plus `.srt` `.sub` `.idx` `.ass` `.ssa`). It ignores `.DS_Store`, AppleDouble `._*` files, hidden folders, `sample` files and folders, extras folders (`Featurettes`, `Extras`, `Behind The Scenes`, `Trailers`, …) and `-trailer`/`-featurette` files.
-4. **Decides Movie or TV** from your `--media-type` override, then the qBittorrent category (`tv`/`show`/`series` vs `movie`/`film`), then `S01E01` / `1x01` / `S01` season-pack patterns. Anything else is treated as a movie.
-5. **Builds Kodi names** using the original Windows rules:
-   * Movie: `Movies/Title (Year)/Title (Year).ext` (handles titles containing years like `Blade Runner 2049 (2017)` and `1917 (2019)`), subtitles `Title (Year).en.srt` / `.en.forced.srt` / `.en.sdh.srt`, multi-disc `Title (Year)-cd1.avi`
-   * TV: `TV Shows/Show/Season 02/Show - S02E05 - Episode Title.ext`. Multi-episode files become `S02E02E03`, and `E04-E06` becomes `E04E05E06`. Episode titles come from TVMaze and can be turned off.
-6. **Links each file** with `os.link`. If that fails with `EXDEV` (different volume), or the filesystem can't hardlink (e.g. exFAT), it falls back to an absolute `os.symlink`.
-   * Existing files are **never overwritten**. A destination that already points at the same inode is reported as `already-linked`. A different file in the way is skipped with a warning unless you pass `--force`, which swaps the link in atomically.
-   * If a source file was previously linked under an older Kodi name (for instance, before TVMaze titles were fetched), the superseded link is automatically migrated so duplicates never pile up.
-7. **Automatically cleans up old links on every run.** Records dst→src in `.organizer_links_movies.json` / `.organizer_links_tv.json` (same format as Windows) and, after every movie or TV download, removes links whose torrent data was deleted, removes broken symlinks, and sweeps empty folders (including leftover `.DS_Store` / `._*` Finder files). Manually added files are never touched. Pass `--no-clean-orphans` to opt out.
-8. **Optional Kodi auto-refresh & notifications.** Set `kodi_rpc_url` in `config.toml` to automatically trigger Kodi's `VideoLibrary.Scan` / `VideoLibrary.Clean` over JSON-RPC, and `notify = true` for macOS notification banners.
-
-Concurrent completions are serialised with an `fcntl` lock. Everything is logged to `~/Library/Logs/kodi-media-organizer.log`, which rotates at 1 MB and keeps 5 old files.
-
----
-
-## macOS setup
+## 🚀 Quick Start (macOS)
 
 > [!IMPORTANT]
-> Downloads and the Kodi library **must be on the same volume** for hardlinks to work. Format the drive as **APFS**. exFAT has no hardlinks, so you'd silently get symlinks instead.
+> Keep `Downloads/` and `Kodi/` on the **same APFS volume** so hardlinks work with zero duplicated space. *(exFAT does not support hardlinks and will fall back to symlinks.)*
 
-### 1. Prepare the drive
-
-Use Disk Utility to erase the drive as **APFS**, named e.g. `MediaDrive`. Then:
+### 1. Install with `uv`
 
 ```bash
-mkdir -p "/Volumes/MediaDrive/Downloads" "/Volumes/MediaDrive/Kodi/Movies" "/Volumes/MediaDrive/Kodi/TV Shows"
-```
-
-### 2. Install
-
-```bash
-# uv (skip if `uv --version` already works)
+# Install uv if you don't have it yet
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-git clone https://github.com/t0ry003/kodi-media-organizer-app.git ~/kodi-media-organizer-app
-cd ~/kodi-media-organizer-app
+git clone https://github.com/t0ry003/kodi-media-organizer-app.git ~/Repositories/kodi-media-organizer-app
+cd ~/Repositories/kodi-media-organizer-app
 uv python install 3.15
-uv sync                      # creates .venv with Python 3.15 and installs `kodi-organize`
-uv run pytest                # optional: run the test suite
+uv sync
 ```
 
-### 3. Configure (optional but recommended)
+*(Optional)* Link `kodi-tui` and `kodi-organize` onto your `PATH`:
 
 ```bash
-mkdir -p ~/.config/kodi-media-organizer
-cp config.example.toml ~/.config/kodi-media-organizer/config.toml
-# edit kodi_root = "/Volumes/MediaDrive/Kodi"
+ln -sf ~/Repositories/kodi-media-organizer-app/.venv/bin/kodi-tui ~/.local/bin/kodi-tui
+ln -sf ~/Repositories/kodi-media-organizer-app/.venv/bin/kodi-organize ~/.local/bin/kodi-organize
 ```
 
-You can also skip the config file and pass `--kodi-root` on the command line, as in the commands below.
-
-### 4. Verify your setup (`--doctor`) and try a dry run
-
-```bash
-# Check drive mount, APFS format, same-volume hardlinks, and print the exact qBittorrent command:
-~/kodi-media-organizer-app/.venv/bin/kodi-organize --doctor \
-  --kodi-root "/Volumes/MediaDrive/Kodi" \
-  --downloads-dir "/Volumes/MediaDrive/Downloads"
-
-# Test on a real folder without touching anything:
-~/kodi-media-organizer-app/.venv/bin/kodi-organize \
-  --content-path "/Volumes/MediaDrive/Downloads/Some.Movie.2024.1080p.WEB-DL" \
-  --kodi-root "/Volumes/MediaDrive/Kodi" --dry-run -v
-```
-
-### 5. qBittorrent
-
-Open **qBittorrent → Settings… (⌘,) → Downloads**:
-
-* **Default Save Path:** `/Volumes/MediaDrive/Downloads`
-* Optional categories, e.g. `Movies` → `/Volumes/MediaDrive/Downloads/Movies` and `TV Shows` → `/Volumes/MediaDrive/Downloads/TV Shows`. Categories make Movie/TV detection definitive.
-* Tick **Run external program → Run on torrent finished**. Older versions call it "Run external program on torrent finished/completion". Paste **one** of these commands, replacing `/Users/YOU` with your home folder (`echo $HOME`):
-
-**Recommended**: call the venv's entry point directly. It's fast, needs no network, and doesn't depend on `PATH`:
-
-```text
-/Users/YOU/kodi-media-organizer-app/.venv/bin/kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
-```
-
-**Alternative**: go through `uv`. Use the absolute path, because GUI apps don't inherit your shell `PATH`:
-
-```text
-/Users/YOU/.local/bin/uv run --project /Users/YOU/kodi-media-organizer-app --frozen --quiet kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
-```
-
-Orphan cleanup runs **automatically on every run**. Add `--no-clean-orphans` to disable it, `--no-metadata` to skip TVMaze lookups, or `--notify` for macOS notification banners.
-
-> [!NOTE]
-> The first time the hook touches the external drive, macOS may ask whether **qBittorrent** may access files on a removable volume. Click **Allow**. Child processes inherit qBittorrent's permission. If you clicked *Don't Allow*, enable it in **System Settings → Privacy & Security → Files and Folders → qBittorrent → Removable Volumes**.
-
-### 6. Kodi
-
-Add two video sources: `/Volumes/MediaDrive/Kodi/Movies` (content **Movies**) and `/Volumes/MediaDrive/Kodi/TV Shows` (content **TV shows**). If Kodi runs on another device, share `/Volumes/MediaDrive/Kodi` via SMB.
-
----
-
-## Running the TUI
-
-Launch the macOS Textual TUI anytime:
+### 2. Run the TUI & One-Click Setup
 
 ```bash
 kodi-tui
-# or from the repo:
-uv run kodi-tui
+# or: uv run kodi-tui
 ```
 
-Hotkeys inside the TUI:
-- `[1]` **Organize + Clean** — scan `Downloads/` (flat or `Movies/` + `TV Shows/` subfolders), hardlink everything new, and remove stale links & empty folders
-- `[2]` **Cleanup Only** — remove orphaned links, broken symlinks, and empty folders
-- `[3]` **Rebuild Map** — rebuild `.organizer_links_*.json` by matching inodes
-- `[4]` **Setup Workspace** — pick your `/Volumes/<Drive>`, create folders, save `config.toml`, and copy the qBittorrent command to your clipboard
-- `[5]` **Doctor** — verify APFS mount, same-volume hardlinks, and permissions
-- `[6]` **Hook Log** — view recent silent qBittorrent background runs from `~/Library/Logs/kodi-media-organizer.log`
+Press **`4` (Setup Workspace)** inside the TUI, enter your external SSD path (e.g. `/Volumes/MediaDrive`), and it will:
+1. Create `Downloads/`, `Kodi/Movies/`, and `Kodi/TV Shows/`
+2. Save `~/.config/kodi-media-organizer/config.toml`
+3. Copy your ready-to-paste qBittorrent hook command directly to your clipboard!
+
+Press **`5` (Run Doctor)** anytime to verify your drive mount, APFS filesystem, same-volume inode check, and permissions.
 
 ---
 
-## CLI reference
+## ⚙️ qBittorrent Auto-Hook
 
-| Flag | qBittorrent | Description |
-|---|---|---|
-| `--content-path`, `--path`, `-F` | `%F` | File (single-file torrent) or folder to process |
-| `--name`, `-N` | `%N` | Torrent name, used as a fallback for title/year and the show name |
-| `--category`, `-L` | `%L` | Category, which takes priority for Movie/TV detection |
-| `--save-path`, `-D` | `%D` | Used with `%N` when `%F`/`%R` are empty |
-| `--root-path`, `-R` | `%R` | Used when `%F` is empty |
-| `--kodi-root` | | Library root; also `KODI_ORGANIZER_KODI_ROOT` or `kodi_root` in config |
-| `--movies-dest` / `--tv-dest` | | Override `<root>/Movies` / `<root>/TV Shows` |
-| `--volume` | | Volume that must be mounted (auto-detected from `/Volumes/<X>/…` paths) |
-| `--media-type auto\|movie\|tv` | | Skip auto-detection |
-| `--dry-run`, `-n` | | Log only; create nothing (not even folders) |
-| `--force` | | Replace existing destination files (atomic) |
-| `--no-metadata` | | Don't query TVMaze for episode titles |
-| `--clean-orphans` / `--no-clean-orphans` | | Clean stale links, broken symlinks & empty folders on every run (default: **on**) |
-| `--cleanup-only` | | Run orphan cleanup & empty-folder sweep without a torrent path |
-| `--rebuild-mappings` | | Rebuild `.organizer_links_*.json` by matching inodes against `--downloads-dir` |
-| `--doctor` | | Verify mount, APFS hardlink probe, same-volume check, and print qBittorrent command |
-| `--kodi-rpc-url URL` | | Trigger Kodi `VideoLibrary.Scan` / `VideoLibrary.Clean` over JSON-RPC |
-| `--notify` | | Post a macOS notification banner when finished |
-| `--settle-timeout SEC` | | Seconds to wait for `.!qB` file renames to finish (default: `5`) |
-| `--log-file PATH` / `--no-log-file` | | Default `~/Library/Logs/kodi-media-organizer.log` |
-| `--config PATH` | | Default `~/.config/kodi-media-organizer/config.toml` |
-| `-v` / `-q` | | More / less console output (the file log is always DEBUG) |
+Open **qBittorrent → Settings (`⌘,`) → Downloads**:
 
-Exit codes: `0` for success or a clean skip (drive unmounted, nothing to do), `1` if a link failed or an unexpected error occurred, and `2` for a configuration error.
+1. Set **Default Save Path** to `/Volumes/MediaDrive/Downloads`
+2. Enable **Run external program → Run on torrent finished**
+3. Paste this command *(replace `/Users/YOU` and `MediaDrive` — or press **`7`** in `kodi-tui` to copy yours automatically)*:
 
-## Debugging silent runs
-
-```bash
-tail -f ~/Library/Logs/kodi-media-organizer.log     # or open it in Console.app
+```text
+/Users/YOU/Repositories/kodi-media-organizer-app/.venv/bin/kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
 ```
 
-Every run logs the arguments qBittorrent passed, the detected type, and each link, along with the reason for every skipped file.
+<details>
+<summary>Alternative command via <code>uv run</code></summary>
+
+```text
+/Users/YOU/.local/bin/uv run --project /Users/YOU/Repositories/kodi-media-organizer-app --frozen --quiet kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
+```
+
+</details>
+
+> [!TIP]
+> **First-run macOS permission:** When the hook first touches your external SSD, macOS may ask if **qBittorrent** can access files on a removable volume — click **Allow**. If accidentally denied, enable it in **System Settings → Privacy & Security → Files and Folders → qBittorrent → Removable Volumes**.
+
+### Point Kodi at your library
+
+Add two video sources in Kodi:
+- `/Volumes/MediaDrive/Kodi/Movies` → Content: **Movies**
+- `/Volumes/MediaDrive/Kodi/TV Shows` → Content: **TV shows**
+
+---
+
+## 📋 CLI Reference
+
+<details>
+<summary>All CLI flags, environment variables, and maintenance commands</summary>
+
+| Flag | qBit | Description |
+|---|---|---|
+| `--content-path`, `--path`, `-F` | `%F` | Completed file or folder path |
+| `--name`, `-N` | `%N` | Torrent name (fallback for title/year & show name) |
+| `--category`, `-L` | `%L` | Category (takes priority for Movie vs TV detection) |
+| `--save-path`, `-D` | `%D` | Used with `%N` when `%F`/`%R` are empty |
+| `--root-path`, `-R` | `%R` | Used when `%F` is empty |
+| `--kodi-root` | | Library root (env `KODI_ORGANIZER_KODI_ROOT` or `config.toml`) |
+| `--movies-dest` / `--tv-dest` | | Override `<kodi-root>/Movies` and `<kodi-root>/TV Shows` |
+| `--volume` | | Volume that must be mounted (auto-detected from `/Volumes/<X>`) |
+| `--media-type auto\|movie\|tv` | | Override auto-detection |
+| `--dry-run`, `-n` | | Preview actions in log without creating files or folders |
+| `--force` | | Atomically replace existing destination files |
+| `--no-metadata` | | Skip TVMaze episode-title lookup |
+| `--clean-orphans` / `--no-clean-orphans` | | Clean stale links, broken symlinks & empty folders on every run (**on by default**) |
+| `--cleanup-only` | | Run orphan cleanup & empty-folder sweep without a torrent path |
+| `--rebuild-mappings` | | Rebuild `.organizer_links_*.json` by matching inodes against `--downloads-dir` |
+| `--doctor` | | Verify mount, APFS hardlink probe, same-volume check & print qBit command |
+| `--kodi-rpc-url URL` | | Trigger Kodi `VideoLibrary.Scan` / `VideoLibrary.Clean` over JSON-RPC |
+| `--notify` | | Post a macOS notification banner on completion |
+| `--settle-timeout SEC` | | Wait for `.!qB` file renames before linking (default: `5`) |
+| `--log-file PATH` / `--no-log-file` | | Rotating file log (default: `~/Library/Logs/kodi-media-organizer.log`, 1 MB × 5) |
+
+Exit codes: `0` success / clean skip (unmounted drive), `1` error, `2` configuration error.
+
+</details>
+
+<details>
+<summary>Example <code>~/.config/kodi-media-organizer/config.toml</code></summary>
+
+See [`config.example.toml`](config.example.toml) for all options, including Kodi JSON-RPC auto-refresh, macOS notifications, and custom TVMaze show-name overrides.
+
+```toml
+kodi_root = "/Volumes/MediaDrive/Kodi"
+downloads_dir = "/Volumes/MediaDrive/Downloads"
+fetch_metadata = true
+clean_orphans = true
+notify = false
+
+# Optional: auto-refresh Kodi over HTTP JSON-RPC
+# kodi_rpc_url = "http://localhost:8080/jsonrpc"
+```
+
+</details>
+
+<details>
+<summary>Debugging silent background runs</summary>
+
+Watch logs live in Terminal or inside `kodi-tui` (**qBit Hook Log** tab):
+
+```bash
+tail -f ~/Library/Logs/kodi-media-organizer.log
+```
 
 | Symptom | Fix |
 |---|---|
-| `Volume /Volumes/MediaDrive is not mounted` | Reconnect the drive, then right-click the torrent → *Force recheck* (completion re-runs the hook). You can also run the command by hand. |
-| `falling back to symlink` | Downloads and library are on different volumes, or the drive is exFAT. Move both onto one APFS volume. |
-| `Skipped (a different file already exists…)` | A different file already has that name. Re-run with `--force` if you want to replace it. |
-| `Could not find 'Title (Year)'` | The name has no year. Rename the torrent in qBittorrent (`%N`) to include `(Year)` and re-run. |
-| Nothing in the log at all | Check the qBittorrent command path (`ls -l /Users/YOU/kodi-media-organizer-app/.venv/bin/kodi-organize`) and the Removable Volumes permission. |
+| `Volume /Volumes/MediaDrive is not mounted` | Reconnect the SSD and press `1` in `kodi-tui` (or *Force recheck* in qBittorrent). |
+| `falling back to symlink` | Downloads & Kodi are on different volumes, or the drive is exFAT. Use a single APFS volume. |
+| `Skipped (a different file already exists…)` | Re-run with `--force` to atomically replace it. |
+| Nothing written to the log | Run `kodi-organize --doctor` and verify qBittorrent's **Removable Volumes** permission. |
 
-## Development
+</details>
+
+---
+
+## 🪟 Windows Edition & Releases
+
+| Release Tag | Platform | Location |
+|---|---|---|
+| [`v2.0.0-mac`](https://github.com/t0ry003/kodi-media-organizer-app/releases/tag/v2.0.0-mac) | **macOS** (APFS hook + Dark Slate TUI, Python 3.15+ / `uv`) | `src/kodi_media_organizer/` |
+| [`v1.0.0-win`](https://github.com/t0ry003/kodi-media-organizer-app/releases/tag/v1.0.0-win) | **Windows** (Original TUI + PyInstaller `QbitMediaHook.exe`) | [`windows/`](windows/README.md) |
+
+---
+
+## 🧪 Development & Testing
 
 ```bash
 uv sync
 uv run pytest -v
 ```
 
-The tests build a fake `Volumes/MediaDrive/{Downloads,Kodi}` tree in a temp directory. They cover single-file movies, folder-wrapped movies with subtitles, multi-episode TV packs, inode equality (`st_ino`), the `EXDEV` symlink fallback, `--force`, `--dry-run`, macOS junk files, unmounted volumes and orphan cleanup.
+The test suite (**79 tests**) simulates `/Volumes/MediaDrive/{Downloads,Kodi}` and verifies single-file movies, folder-wrapped movies with `.forced`/`.sdh` subtitles, multi-episode TV packs, inode equality (`st_ino`), `EXDEV` symlink fallback, `--force`, `--dry-run`, `.DS_Store`/`._*` filtering, `.!qB` settle wait, unmounted drives, automatic orphan cleanup, Kodi JSON-RPC, and headless TUI layout geometry.
 
-## Windows
+---
 
-The original Windows TUI, PyInstaller build and `QbitMediaHook.exe` are in [`windows/`](windows/README.md) and haven't been changed. Run its scripts from inside that folder (e.g. `cd windows && build.bat`).
+<div align="center">
 
-## License
+If this saves your SSD space and keeps your Kodi library spotless, consider dropping a ⭐!
 
-MIT, see [LICENSE](LICENSE).
+MIT License · [LICENSE](LICENSE)
+
+</div>
