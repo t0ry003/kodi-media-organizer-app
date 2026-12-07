@@ -1,4 +1,4 @@
-"""macOS Textual TUI for Kodi Media Organizer.
+"""Modern macOS Textual TUI for Kodi Media Organizer.
 
 Run with ``kodi-tui`` (or ``uv run kodi-tui``).
 """
@@ -17,11 +17,24 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from rich.markup import escape as rich_escape
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Header, Input, Label, RichLog, Static
+from textual.widgets import (
+    Button,
+    DataTable,
+    Footer,
+    Header,
+    Input,
+    Label,
+    LoadingIndicator,
+    RichLog,
+    Static,
+    TabbedContent,
+    TabPane,
+)
 
 from . import __version__, cli, linker
 from .organizer import MOVIE, TV, OrganizerConfig, Torrent, organize
@@ -51,9 +64,9 @@ _CATEGORY_FOLDERS = {
 _SKIP_TOP_FOLDERS = {"incomplete", "temp", "tmp", "partial", ".trashes", ".spotlight-v100"}
 
 
-def _detect_default_drive() -> str:
-    """Suggest the first mounted external volume under /Volumes, or /Volumes/MediaDrive."""
+def _mounted_external_volumes() -> list[Path]:
     volumes = Path("/Volumes")
+    found: list[Path] = []
     if volumes.is_dir():
         for entry in sorted(volumes.iterdir()):
             if entry.name.startswith(".") or entry.is_symlink():
@@ -61,8 +74,13 @@ def _detect_default_drive() -> str:
             if entry.name in ("Macintosh HD", "Recovery", "Preboot", "VM", "Data"):
                 continue
             if os.path.ismount(entry):
-                return str(entry)
-    return "/Volumes/MediaDrive"
+                found.append(entry)
+    return found
+
+
+def _detect_default_drive() -> str:
+    vols = _mounted_external_volumes()
+    return str(vols[0]) if vols else "/Volumes/MediaDrive"
 
 
 def _kodi_organize_executable() -> Path:
@@ -88,6 +106,75 @@ def _copy_to_clipboard(text: str) -> bool:
         return True
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def _format_bytes(num_bytes: int) -> str:
+    value = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024.0
+    return f"{num_bytes} B"
+
+
+def _compute_library_stats(movies_dest: Path | None, tv_dest: Path | None) -> dict[str, Any]:
+    """Read tracked hardlink maps to compute movie/TV counts, orphans, and space saved."""
+    movie_map = linker.load_mapping(linker.mapping_path(movies_dest, "movies")) if movies_dest else {}
+    tv_map = linker.load_mapping(linker.mapping_path(tv_dest, "tv")) if tv_dest else {}
+
+    movie_folders: set[str] = set()
+    tv_shows: set[str] = set()
+    saved_bytes = 0
+    orphans = 0
+    rows: list[tuple[str, str, str, str]] = []
+
+    for kind, dest_root, mapping in (("Movie", movies_dest, movie_map), ("TV", tv_dest, tv_map)):
+        if not dest_root:
+            continue
+        for dst_str, src_str in sorted(mapping.items()):
+            dst_p = Path(dst_str)
+            src_exists = os.path.exists(src_str)
+            dst_exists = os.path.lexists(dst_str)
+            try:
+                rel = dst_p.relative_to(dest_root)
+                top = rel.parts[0] if rel.parts else dst_p.name
+            except ValueError:
+                top = dst_p.parent.name
+            if kind == "Movie":
+                movie_folders.add(top)
+            else:
+                tv_shows.add(top)
+
+            size_str = "-"
+            if dst_exists and not dst_p.is_symlink():
+                try:
+                    st = os.stat(dst_p)
+                    size_str = _format_bytes(st.st_size)
+                    if src_exists and st.st_nlink >= 2:
+                        saved_bytes += st.st_size
+                except OSError:
+                    pass
+            elif dst_exists and dst_p.is_symlink():
+                size_str = "symlink"
+
+            if not src_exists:
+                orphans += 1
+                status = "[bold red]● Orphan[/]"
+            elif not dst_exists:
+                status = "[yellow]● Missing[/]"
+            else:
+                status = "[green]● Linked[/]"
+            rows.append((kind, dst_p.name, size_str, status))
+
+    return {
+        "movies_count": len(movie_folders),
+        "movie_files": len(movie_map),
+        "tv_shows_count": len(tv_shows),
+        "tv_files": len(tv_map),
+        "saved_bytes": saved_bytes,
+        "orphans": orphans,
+        "rows": rows,
+    }
 
 
 def initialize_workspace(drive_root: Path, config_path: Path | None = None) -> dict[str, Path]:
@@ -179,6 +266,21 @@ def scan_downloads_folder(downloads_dir: Path, cfg: OrganizerConfig) -> tuple[in
     return total_linked, total_errors
 
 
+def _style_log_line(raw: str) -> str:
+    esc = rich_escape(raw)
+    if "[ERROR]" in raw or "[FAIL]" in raw or raw.startswith("ERROR:"):
+        return f"[bold red]{esc}[/]"
+    if "[WARNING]" in raw or "[WARN]" in raw or "Skipped (" in raw:
+        return f"[yellow]{esc}[/]"
+    if "Hardlinked:" in raw or "Migrated old link:" in raw or "[OK]" in raw:
+        return f"[green]{esc}[/]"
+    if "Removing orphan" in raw or "Removing broken symlink" in raw:
+        return f"[magenta]{esc}[/]"
+    if "Already linked:" in raw:
+        return f"[dim]{esc}[/]"
+    return esc
+
+
 class _QueueLogHandler(logging.Handler):
     def __init__(self, target_queue: queue.Queue[str]) -> None:
         super().__init__(level=logging.INFO)
@@ -187,7 +289,7 @@ class _QueueLogHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self.target_queue.put(self.format(record))
+            self.target_queue.put(_style_log_line(self.format(record)))
         except Exception:
             pass
 
@@ -198,41 +300,56 @@ class _QueueStream(io.TextIOBase):
 
     def write(self, s: str) -> int:
         if s and s.strip():
-            self.target_queue.put(s.rstrip("\n"))
+            for line in s.rstrip("\n").splitlines():
+                self.target_queue.put(_style_log_line(line))
         return len(s)
 
 
 class SetupScreen(ModalScreen[str | None]):
-    """Modal to pick the external APFS SSD root and initialize the workspace."""
+    """Modern modal to pick an external APFS SSD and initialize the workspace."""
 
     CSS = """
     SetupScreen {
         align: center middle;
+        background: rgba(10, 14, 24, 0.72);
     }
 
     #panel {
-        width: 82;
+        width: 78;
         height: auto;
-        padding: 1 2;
-        border: round $accent;
-        background: $surface;
+        padding: 1 3 2 3;
+        border: round #38bdf8;
+        background: #111827;
     }
 
     #title {
         text-style: bold;
+        color: #f8fafc;
+        margin-bottom: 1;
+    }
+
+    #subtitle {
+        color: #94a3b8;
         margin-bottom: 1;
     }
 
     #setup_root {
         width: 100%;
-        margin-top: 1;
+        margin-bottom: 1;
     }
 
     #setup_buttons {
         height: auto;
+        align: right middle;
         padding-top: 1;
     }
+
+    #setup_buttons Button {
+        margin-left: 1;
+    }
     """
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     def __init__(self, default_root: str) -> None:
         super().__init__()
@@ -240,15 +357,26 @@ class SetupScreen(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="panel"):
-            yield Label("Setup Kodi Media Organizer (macOS)", id="title")
+            yield Label("⚙  Setup External APFS Workspace", id="title")
             yield Static(
-                "Enter your external APFS drive path (e.g. /Volumes/MediaDrive).\n"
-                "Creates Downloads/, Kodi/Movies/, Kodi/TV Shows/ and saves config.toml."
+                "Enter your external SSD path (e.g. /Volumes/MediaDrive).\n"
+                "Creates Downloads/, Kodi/Movies/, Kodi/TV Shows/, writes config.toml,\n"
+                "and copies the qBittorrent hook command straight to your clipboard.",
+                id="subtitle",
             )
             yield Input(value=self.default_root, id="setup_root", placeholder="/Volumes/MediaDrive")
             with Horizontal(id="setup_buttons"):
-                yield Button("Create Workspace", id="create", variant="success")
-                yield Button("Cancel", id="cancel")
+                yield Button("Cancel", id="cancel", variant="default")
+                yield Button("Create & Copy Command", id="create", variant="success")
+
+    def on_mount(self) -> None:
+        self.query_one("#setup_root", Input).focus()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip())
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "create":
@@ -257,59 +385,190 @@ class SetupScreen(ModalScreen[str | None]):
             self.dismiss(None)
 
 
+class MetricCard(Vertical):
+    """Compact KPI card in the top telemetry strip."""
+
+    def __init__(self, label: str, value: str, sub: str = "", *, card_id: str) -> None:
+        super().__init__(id=card_id, classes="metric-card")
+        self._label = label
+        self._value = value
+        self._sub = sub
+
+    def compose(self) -> ComposeResult:
+        yield Static(self._label, classes="metric-label")
+        yield Static(self._value, id=f"{self.id}_val", classes="metric-value")
+        yield Static(self._sub, id=f"{self.id}_sub", classes="metric-sub")
+
+    def update_metric(self, value: str, sub: str = "") -> None:
+        self.query_one(f"#{self.id}_val", Static).update(value)
+        self.query_one(f"#{self.id}_sub", Static).update(sub)
+
+
 class KodiMediaTUI(App):
     TITLE = "Kodi Media Organizer"
-    SUB_TITLE = f"macOS APFS TUI v{__version__}"
+    SUB_TITLE = f"macOS APFS  •  v{__version__}"
 
     CSS = """
     Screen {
+        background: #0b1120;
+        color: #e2e8f0;
         layout: vertical;
     }
 
-    #top {
-        height: auto;
-        padding: 1 2 0 2;
+    Header {
+        background: #0f172a;
+        color: #f8fafc;
+        border-bottom: solid #1e293b;
     }
 
-    #status {
-        color: $text;
+    Footer {
+        background: #0f172a;
+        border-top: solid #1e293b;
+    }
+
+    /* Top KPI metric strip */
+    #metrics {
+        height: 5;
+        padding: 0 2;
+        margin-top: 1;
+    }
+
+    .metric-card {
+        width: 1fr;
+        height: 5;
+        background: #111827;
+        border: round #1e293b;
+        padding: 0 2;
+        margin-right: 1;
+    }
+
+    .metric-card:last-child {
+        margin-right: 0;
+    }
+
+    .metric-label {
+        color: #64748b;
         text-style: bold;
     }
 
-    #paths_info {
-        color: $text-muted;
-        margin-top: 0;
+    .metric-value {
+        color: #f8fafc;
+        text-style: bold;
     }
 
-    #buttons {
-        height: auto;
+    .metric-sub {
+        color: #94a3b8;
+    }
+
+    /* Main two-column workspace */
+    #workspace {
+        height: 1fr;
         padding: 1 2 0 2;
     }
 
-    Button {
-        margin-right: 1;
-        min-width: 16;
-    }
-
-    #log_wrap {
+    /* Left sidebar */
+    #sidebar {
+        width: 32;
         height: 1fr;
-        padding: 1 2 1 2;
+        margin-right: 2;
+        overflow-y: auto;
     }
 
-    #log {
-        border: round $accent;
+    .panel-box {
+        background: #111827;
+        border: round #1e293b;
+        padding: 1 2;
+        height: auto;
+        margin-bottom: 1;
+    }
+
+    .section-title {
+        color: #38bdf8;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    #actions_box Button {
+        width: 100%;
+        height: 1;
+        min-height: 1;
+        border: none;
+        padding: 0 1;
+        margin-bottom: 1;
+        content-align: left middle;
+    }
+
+    #actions_box Button:last-child {
+        margin-bottom: 0;
+    }
+
+    #status_bar {
+        height: auto;
+        padding: 0 1;
+        margin-bottom: 1;
+    }
+
+    #status {
+        text-style: bold;
+        color: #22c55e;
+    }
+
+    #spinner {
+        height: 1;
+        width: 100%;
+        color: #38bdf8;
+        display: none;
+    }
+
+    #spinner.visible {
+        display: block;
+    }
+
+    #config_summary {
+        color: #94a3b8;
+    }
+
+    /* Right tabbed content pane */
+    #main_pane {
+        width: 1fr;
+        height: 1fr;
+        background: #111827;
+        border: round #1e293b;
+        padding: 0 1 1 1;
+    }
+
+    TabbedContent {
+        height: 1fr;
+    }
+
+    TabPane {
+        height: 1fr;
+        padding: 1 0 0 0;
+    }
+
+    #log, #hook_log_view {
+        height: 1fr;
+        background: #0b1120;
+        border: round #1e293b;
+        padding: 0 1;
+    }
+
+    #library_table {
+        height: 1fr;
+        background: #0b1120;
     }
     """
 
     BINDINGS = [
-        Binding("q", "quit", "Quit"),
         Binding("1", "run_all", "Organize+Clean"),
         Binding("2", "cleanup", "Cleanup"),
         Binding("3", "rebuild", "Rebuild"),
         Binding("4", "setup", "Setup"),
         Binding("5", "doctor", "Doctor"),
         Binding("6", "hook_log", "Hook Log"),
+        Binding("7", "copy_qbit", "Copy qBit Cmd"),
         Binding("c", "clear_log", "Clear"),
+        Binding("q", "quit", "Quit"),
     ]
 
     def __init__(self, config_path: Path | None = None) -> None:
@@ -341,55 +600,144 @@ class KodiMediaTUI(App):
             "volume": cfg.get("volume"),
         }
 
-    def _status_summary(self) -> str:
-        info = self._resolve_paths()
-        kodi_root: Path | None = info["kodi_root"]
-        downloads_dir: Path | None = info["downloads_dir"]
-        if not kodi_root:
-            return "Not configured yet — click [Setup Workspace] (or press 4) to pick your /Volumes/<Drive>."
-        missing = unmounted_volumes([kodi_root, downloads_dir or ""], info["volume"])
-        if missing:
-            mount_str = f"UNMOUNTED ({missing[0]})"
-        else:
-            vol = volume_root(kodi_root)
-            fstype = volume_fstype(vol) if vol else None
-            mount_str = f"Mounted ({fstype or 'ready'})" if vol else "Local path"
-        return f"Kodi: {kodi_root}  |  Downloads: {downloads_dir}  |  Drive: {mount_str}"
-
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with Vertical(id="top"):
-            yield Label("Ready", id="status")
-            yield Static(self._status_summary(), id="paths_info")
-        with Horizontal(id="buttons"):
-            yield Button("Organize + Clean", id="run_all", variant="success")
-            yield Button("Cleanup Only", id="cleanup", variant="primary")
-            yield Button("Rebuild Map", id="rebuild", variant="warning")
-            yield Button("Setup Workspace", id="setup", variant="primary")
-            yield Button("Doctor", id="doctor", variant="default")
-            yield Button("Hook Log", id="hook_log", variant="default")
-            yield Button("Clear", id="clear", variant="default")
-        with Vertical(id="log_wrap"):
-            yield RichLog(id="log", wrap=True, highlight=True, markup=False)
+        with Horizontal(id="metrics"):
+            yield MetricCard("STORAGE VOLUME", "Checking...", "", card_id="card_drive")
+            yield MetricCard("MOVIES", "0", "0 tracked links", card_id="card_movies")
+            yield MetricCard("TV SHOWS", "0", "0 tracked links", card_id="card_tv")
+            yield MetricCard("SPACE SAVED", "0 B", "zero-copy hardlinks", card_id="card_saved")
+
+        with Horizontal(id="workspace"):
+            with Vertical(id="sidebar"):
+                with Vertical(id="actions_box", classes="panel-box"):
+                    yield Static("ACTIONS", classes="section-title")
+                    yield Button("▶  Organize & Clean   [1]", id="run_all", variant="success")
+                    yield Button("✦  Cleanup Orphans    [2]", id="cleanup", variant="primary")
+                    yield Button("↻  Rebuild Mappings   [3]", id="rebuild", variant="warning")
+                    yield Button("⚙  Setup Workspace    [4]", id="setup", variant="default")
+                    yield Button("✓  Run Doctor         [5]", id="doctor", variant="default")
+                    yield Button("⎘  Copy qBit Command  [7]", id="copy_qbit", variant="default")
+                    yield Button("⌫  Clear Log          [C]", id="clear", variant="default")
+
+                with Vertical(id="info_box", classes="panel-box"):
+                    yield Static("STATUS & CONFIG", classes="section-title")
+                    with Vertical(id="status_bar"):
+                        yield Label("● Ready", id="status")
+                        yield LoadingIndicator(id="spinner")
+                    yield Static("", id="config_summary")
+
+            with Vertical(id="main_pane"):
+                with TabbedContent(id="tabs"):
+                    with TabPane("Activity Log", id="tab_activity"):
+                        yield RichLog(id="log", wrap=True, highlight=False, markup=True)
+                    with TabPane("Library", id="tab_library"):
+                        yield DataTable(id="library_table", zebra_stripes=True)
+                    with TabPane("qBit Hook Log", id="tab_hook"):
+                        yield RichLog(id="hook_log_view", wrap=True, highlight=False, markup=True)
+
         yield Footer()
 
     def on_mount(self) -> None:
-        self._append_log("Kodi Media Organizer (macOS) ready.")
-        self._append_log("Hotkeys: [1] Organize+Clean  [2] Cleanup  [3] Rebuild  [4] Setup  [5] Doctor  [6] Hook Log  [C] Clear  [Q] Quit")
+        table = self.query_one("#library_table", DataTable)
+        table.add_columns("Type", "File", "Size", "Status")
+        table.cursor_type = "row"
+
+        self._append_log("[bold cyan]Kodi Media Organizer[/] [dim]— macOS APFS Hardlink Manager[/]")
+        self._append_log("[dim]Press [1] to organize & clean, [4] to configure your SSD, or [5] to run Doctor.[/]")
+        self._refresh_dashboard()
+        self._load_hook_log()
         self.set_interval(0.15, self._poll_logs)
 
-    def _refresh_paths_banner(self) -> None:
-        self.query_one("#paths_info", Static).update(self._status_summary())
+    def _refresh_dashboard(self) -> None:
+        info = self._resolve_paths()
+        kodi_root: Path | None = info["kodi_root"]
+        downloads_dir: Path | None = info["downloads_dir"]
+        cfg = info["config"]
+
+        card_drive = self.query_one("#card_drive", MetricCard)
+        card_movies = self.query_one("#card_movies", MetricCard)
+        card_tv = self.query_one("#card_tv", MetricCard)
+        card_saved = self.query_one("#card_saved", MetricCard)
+        summary = self.query_one("#config_summary", Static)
+
+        if not kodi_root:
+            card_drive.update_metric("[yellow]Not Configured[/]", "Press [4] Setup")
+            card_movies.update_metric("—", "no library yet")
+            card_tv.update_metric("—", "no library yet")
+            card_saved.update_metric("—", "zero-copy APFS")
+            summary.update("[yellow]No config.toml found.[/]\nClick [bold]Setup Workspace[/] to begin.")
+            return
+
+        missing = unmounted_volumes([kodi_root, downloads_dir or ""], info["volume"])
+        if missing:
+            card_drive.update_metric("[bold red]● Unmounted[/]", missing[0].name)
+        else:
+            vol = volume_root(kodi_root)
+            fstype = (volume_fstype(vol) or "mounted").upper() if vol else "LOCAL"
+            vol_label = vol.name if vol else kodi_root.parent.name
+            color = "green" if fstype in ("APFS", "LOCAL", "MOUNTED") else "yellow"
+            card_drive.update_metric(f"[bold {color}]● {fstype}[/]", vol_label)
+
+        stats = _compute_library_stats(info["movies_dest"], info["tv_dest"])
+        card_movies.update_metric(str(stats["movies_count"]), f"{stats['movie_files']} linked file(s)")
+        card_tv.update_metric(str(stats["tv_shows_count"]), f"{stats['tv_files']} linked file(s)")
+        orphan_note = (
+            f"[yellow]{stats['orphans']} orphan(s) pending[/]"
+            if stats["orphans"]
+            else "0 orphans  •  0 B duplicated"
+        )
+        card_saved.update_metric(f"[bold cyan]{_format_bytes(stats['saved_bytes'])}[/]", orphan_note)
+
+        auto_clean = "[green]ON[/]" if cfg.get("clean_orphans", True) else "[yellow]OFF[/]"
+        tvmaze = "[green]ON[/]" if cfg.get("fetch_metadata", True) else "[dim]OFF[/]"
+        rpc = "[green]ON[/]" if cfg.get("kodi_rpc_url") else "[dim]OFF[/]"
+        summary.update(
+            f"[bold]Kodi:[/] {rich_escape(str(kodi_root))}\n"
+            f"[bold]Downloads:[/] {rich_escape(str(downloads_dir))}\n"
+            f"[bold]Auto-Clean:[/] {auto_clean}   [bold]TVMaze:[/] {tvmaze}\n"
+            f"[bold]Kodi RPC:[/] {rpc}"
+        )
+
+        table = self.query_one("#library_table", DataTable)
+        table.clear()
+        for row in stats["rows"]:
+            table.add_row(*row)
+
+    def _load_hook_log(self) -> None:
+        view = self.query_one("#hook_log_view", RichLog)
+        view.clear()
+        log_path = DEFAULT_LOG_FILE.expanduser()
+        if not log_path.is_file():
+            view.write(f"[dim]No background hook log yet at {rich_escape(str(log_path))}.[/]")
+            view.write("[dim]It will populate automatically when qBittorrent finishes a torrent.[/]")
+            return
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in lines[-120:]:
+            view.write(_style_log_line(line))
+
+    def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        if event.pane.id == "tab_hook":
+            self._load_hook_log()
+        elif event.pane.id == "tab_library":
+            self._refresh_dashboard()
 
     def _set_busy(self, busy: bool, message: str) -> None:
         self.busy = busy
-        self.query_one("#status", Label).update(message)
-        for btn_id in ("run_all", "cleanup", "rebuild", "setup", "doctor", "hook_log"):
+        status_label = self.query_one("#status", Label)
+        spinner = self.query_one("#spinner", LoadingIndicator)
+        if busy:
+            status_label.update(f"[bold cyan]⟳ {rich_escape(message)}[/]")
+            spinner.add_class("visible")
+        else:
+            status_label.update("[bold green]● Ready[/]")
+            spinner.remove_class("visible")
+        for btn_id in ("run_all", "cleanup", "rebuild", "setup", "doctor"):
             self.query_one(f"#{btn_id}", Button).disabled = busy
 
-    def _append_log(self, text: str) -> None:
+    def _append_log(self, markup_text: str) -> None:
         log_widget = self.query_one("#log", RichLog)
-        for line in text.splitlines():
+        for line in markup_text.splitlines():
             log_widget.write(line)
 
     def _run_task(self, label: str, func) -> None:
@@ -397,9 +745,10 @@ class KodiMediaTUI(App):
             self.notify("A task is already running", severity="warning")
             return
 
-        self._set_busy(True, f"Running: {label}")
+        self.query_one("#tabs", TabbedContent).active = "tab_activity"
+        self._set_busy(True, label)
         self._append_log("")
-        self._append_log(f"=== {label} ===")
+        self._append_log(f"[bold cyan]━━━ {rich_escape(label)} ━━━[/]")
 
         def worker_target() -> None:
             handler = _QueueLogHandler(self.log_queue)
@@ -411,7 +760,7 @@ class KodiMediaTUI(App):
                 with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
                     func()
             except Exception:
-                self.log_queue.put("ERROR:\n" + traceback.format_exc())
+                self.log_queue.put("[bold red]ERROR:\n" + rich_escape(traceback.format_exc()) + "[/]")
             finally:
                 logger.removeHandler(handler)
                 self.log_queue.put("__DONE__")
@@ -428,8 +777,8 @@ class KodiMediaTUI(App):
 
             if msg == "__DONE__":
                 self._set_busy(False, "Ready")
-                self._refresh_paths_banner()
-                self._append_log("=== Done ===")
+                self._refresh_dashboard()
+                self._append_log("[dim]━━━ Done ━━━[/]")
             elif msg:
                 self._append_log(msg)
 
@@ -440,7 +789,7 @@ class KodiMediaTUI(App):
             "rebuild": self.action_rebuild,
             "setup": self.action_setup,
             "doctor": self.action_doctor,
-            "hook_log": self.action_hook_log,
+            "copy_qbit": self.action_copy_qbit,
             "clear": self.action_clear_log,
         }
         action = actions.get(event.button.id or "")
@@ -450,11 +799,13 @@ class KodiMediaTUI(App):
     def _require_configured(self) -> dict[str, Any] | None:
         info = self._resolve_paths()
         if not info["kodi_root"]:
-            self._append_log("Not configured yet — press [4] Setup Workspace first.")
+            self.notify("Configure your SSD first (press 4)", severity="warning")
+            self._append_log("[yellow]Not configured yet — press [4] Setup Workspace first.[/]")
             return None
         missing = unmounted_volumes([info["kodi_root"], info["downloads_dir"] or ""], info["volume"])
         if missing:
-            self._append_log(f"Drive {missing[0]} is not mounted. Connect your SSD and try again.")
+            self.notify(f"Volume {missing[0].name} is not mounted", severity="error")
+            self._append_log(f"[bold red]Drive {rich_escape(str(missing[0]))} is not mounted. Connect your SSD and try again.[/]")
             return None
         return info
 
@@ -479,7 +830,7 @@ class KodiMediaTUI(App):
                 removed += linker.clean_orphans(info["tv_dest"], "tv")
                 log.info("Summary: %d new link(s), %d old link(s) cleaned, %d error(s).", linked, removed, errors)
 
-        self._run_task("Organize + Cleanup", task)
+        self._run_task("Organize & Cleanup", task)
 
     def action_cleanup(self) -> None:
         info = self._require_configured()
@@ -495,7 +846,7 @@ class KodiMediaTUI(App):
                 t = linker.clean_orphans(info["tv_dest"], "tv")
                 log.info("Cleanup complete: removed %d movie orphan(s), %d TV orphan(s).", m, t)
 
-        self._run_task("Cleanup Only", task)
+        self._run_task("Cleanup Orphans", task)
 
     def action_rebuild(self) -> None:
         info = self._require_configured()
@@ -520,12 +871,12 @@ class KodiMediaTUI(App):
 
     def _on_setup_result(self, selected_root: str | None) -> None:
         if not selected_root:
-            self._append_log("Setup cancelled.")
+            self._append_log("[dim]Setup cancelled.[/]")
             return
 
         def task() -> None:
             paths = initialize_workspace(Path(selected_root), config_path=self.config_path)
-            print("Workspace ready:")
+            print("[OK] Workspace ready:")
             for key in ("downloads_dir", "movies_dest", "tv_dest", "config_path"):
                 print(f"  {key}: {paths[key]}")
             cmd = _qbit_command(paths["kodi_root"])
@@ -533,14 +884,15 @@ class KodiMediaTUI(App):
             print("\nqBittorrent command (Settings -> Downloads -> Run on torrent finished):")
             print(f"  {cmd}")
             if copied:
-                print("\n(Copied qBittorrent command to clipboard!)")
+                print("\n[OK] Copied qBittorrent command to clipboard!")
 
         self._run_task(f"Setup Workspace ({selected_root})", task)
 
     def action_doctor(self) -> None:
         info = self._resolve_paths()
         if not info["kodi_root"]:
-            self._append_log("Not configured yet — press [4] Setup Workspace first.")
+            self.notify("Configure your SSD first (press 4)", severity="warning")
+            self._append_log("[yellow]Not configured yet — press [4] Setup Workspace first.[/]")
             return
 
         def task() -> None:
@@ -556,19 +908,22 @@ class KodiMediaTUI(App):
         self._run_task("Doctor Check", task)
 
     def action_hook_log(self) -> None:
-        log_path = DEFAULT_LOG_FILE.expanduser()
-        self._append_log("")
-        self._append_log(f"=== Recent qBittorrent Hook Log ({log_path}) ===")
-        if not log_path.is_file():
-            self._append_log("No hook log yet — it will be created on the first qBittorrent download.")
+        self._load_hook_log()
+        self.query_one("#tabs", TabbedContent).active = "tab_hook"
+
+    def action_copy_qbit(self) -> None:
+        info = self._resolve_paths()
+        if not info["kodi_root"]:
+            self.notify("Configure your SSD first (press 4)", severity="warning")
             return
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        for line in lines[-60:]:
-            self._append_log(line)
+        cmd = _qbit_command(info["kodi_root"])
+        if _copy_to_clipboard(cmd):
+            self.notify("Copied qBittorrent command to clipboard!", title="Copied")
+        self._append_log(f"[bold cyan]qBittorrent command:[/]\n  {rich_escape(cmd)}")
 
     def action_clear_log(self) -> None:
         self.query_one("#log", RichLog).clear()
-        self._append_log("Log cleared.")
+        self._append_log("[dim]Log cleared.[/]")
 
 
 def main() -> None:
