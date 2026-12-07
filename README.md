@@ -9,12 +9,12 @@
 Keep seeding forever in qBittorrent while Kodi sees a spotless, scraper-ready library — **0 bytes duplicated, zero manual intervention.**
 
 <p>
-  <a href="https://github.com/t0ry003/kodi-media-organizer-app/tags"><img src="https://img.shields.io/badge/macOS-APFS%20Hardlinks-0f172a?style=flat-square&logo=apple&logoColor=38bdf8" alt="macOS APFS" /></a>
-  <a href="windows/README.md"><img src="https://img.shields.io/badge/Windows-Legacy%20TUI%20%2B%20EXE-0f172a?style=flat-square&logo=windows&logoColor=38bdf8" alt="Windows" /></a>
-  <img src="https://img.shields.io/badge/Python-3.15%2B-0f172a?style=flat-square&logo=python&logoColor=34d399" alt="Python 3.15+" />
-  <img src="https://img.shields.io/badge/Managed%20by-uv-0f172a?style=flat-square&logo=astral&logoColor=c084fc" alt="uv" />
-  <img src="https://img.shields.io/badge/UI-Textual%20TUI-0f172a?style=flat-square&logoColor=38bdf8" alt="Textual TUI" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square&color=34d399" alt="MIT License" /></a>
+  <a href="https://github.com/t0ry003/kodi-media-organizer-app/tags"><img src="https://img.shields.io/badge/macOS-APFS%20Hardlinks-0284c7?style=flat-square&labelColor=0f172a&logo=apple&logoColor=38bdf8" alt="macOS APFS" /></a>
+  <a href="windows/README.md"><img src="https://img.shields.io/badge/Windows-TUI%20%2B%20EXE-0284c7?style=flat-square&labelColor=0f172a&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzM4YmRmOCI%2BPHBhdGggZD0iTTAgMy40NDlMOS43NSAyLjF2OS40NTFIMG0xMC45NDktOS42MDJMMjQgMHYxMS40SDEwLjk0OU0wIDEyLjZoOS43NXY5LjQ1MUwwIDIwLjY5OU0xMC45NDkgMTIuNkgyNFYyNGwtMTIuOS0xLjgwMSIvPjwvc3ZnPg%3D%3D" alt="Windows" /></a>
+  <img src="https://img.shields.io/badge/Python-3.15%2B-059669?style=flat-square&labelColor=0f172a&logo=python&logoColor=34d399" alt="Python 3.15+" />
+  <img src="https://img.shields.io/badge/Managed%20by-uv-7c3aed?style=flat-square&labelColor=0f172a&logo=uv&logoColor=c084fc" alt="uv" />
+  <img src="https://img.shields.io/badge/UI-Textual%20TUI-1e293b?style=flat-square&labelColor=0f172a&logo=gnubash&logoColor=38bdf8" alt="Textual TUI" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-059669?style=flat-square&labelColor=0f172a&logo=opensourceinitiative&logoColor=34d399" alt="MIT License" /></a>
 </p>
 
 <p>

@@ -1,6 +1,6 @@
 # Kodi Media Organizer
 
-![Windows](https://img.shields.io/badge/Windows-optimized-0078D4?logo=windows&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-optimized-0078D4?style=flat-square&labelColor=0f172a&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzM4YmRmOCI%2BPHBhdGggZD0iTTAgMy40NDlMOS43NSAyLjF2OS40NTFIMG0xMC45NDktOS42MDJMMjQgMHYxMS40SDEwLjk0OU0wIDEyLjZoOS43NXY5LjQ1MUwwIDIwLjY5OU0xMC45NDkgMTIuNkgyNFYyNGwtMTIuOS0xLjgwMSIvPjwvc3ZnPg%3D%3D)
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![Build](https://img.shields.io/badge/Build-PyInstaller-222222)
 ![TUI](https://img.shields.io/badge/UI-Textual-2E8B57)
