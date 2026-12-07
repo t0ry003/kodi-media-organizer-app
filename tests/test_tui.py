@@ -65,3 +65,20 @@ def test_tui_mounts_and_runs_organize_and_cleanup(drive, tmp_path):
             assert not (drive.movies / "Heat (1995)").exists()
 
     asyncio.run(run())
+
+
+def test_tui_layout_has_no_sidebar_overflow_at_120x34(drive, tmp_path):
+    cfg_path = tmp_path / "config.toml"
+    initialize_workspace(drive.root, config_path=cfg_path)
+
+    async def run():
+        app = KodiMediaTUI(config_path=cfg_path)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await pilot.pause()
+            sb = app.query_one("#sidebar")
+            assert sb.virtual_size.height <= sb.region.height
+            for sel in ("#topbar", "#metrics", "#actions_box", "#info_box", "#main_pane", "#log"):
+                r = app.query_one(sel).region
+                assert r.width > 0 and r.height > 0, f"{sel} collapsed"
+
+    asyncio.run(run())
