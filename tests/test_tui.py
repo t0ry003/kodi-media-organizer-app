@@ -1,0 +1,67 @@
+import asyncio
+
+from conftest import assert_hardlinked
+
+from kodi_media_organizer.organizer import OrganizerConfig
+from kodi_media_organizer.tui import KodiMediaTUI, initialize_workspace, scan_downloads_folder
+
+
+def test_initialize_workspace_creates_folders_and_config(tmp_path):
+    drive_root = tmp_path / "MediaDrive"
+    cfg_path = tmp_path / "config.toml"
+    paths = initialize_workspace(drive_root, config_path=cfg_path)
+
+    assert paths["downloads_dir"].is_dir()
+    assert paths["movies_dest"].is_dir()
+    assert paths["tv_dest"].is_dir()
+    assert cfg_path.is_file()
+    text = cfg_path.read_text()
+    assert "clean_orphans = true" in text
+    assert str(drive_root / "Kodi") in text
+
+
+def test_scan_downloads_folder_handles_flat_and_category_subfolders(drive):
+    m1 = drive.make("Heat.1995.1080p.mkv")
+    m2 = drive.make("Movies/Alien.1979.1080p.mkv")
+    ep = drive.make("TV Shows/Severance.S01.1080p/Severance.S01E01.mkv")
+    drive.make("Incomplete/Partial.2024.mkv")
+
+    cfg = OrganizerConfig(movies_dest=drive.movies, tv_dest=drive.tv, fetch_metadata=False)
+    linked, errors = scan_downloads_folder(drive.downloads, cfg)
+    assert errors == 0
+    assert linked == 3
+    assert_hardlinked(m1, drive.movies / "Heat (1995)" / "Heat (1995).mkv")
+    assert_hardlinked(m2, drive.movies / "Alien (1979)" / "Alien (1979).mkv")
+    assert_hardlinked(ep, drive.tv / "Severance" / "Season 01" / "Severance - S01E01.mkv")
+    assert not (drive.movies / "Partial (2024)").exists()
+
+
+def test_tui_mounts_and_runs_organize_and_cleanup(drive, tmp_path):
+    cfg_path = tmp_path / "config.toml"
+    initialize_workspace(drive.root, config_path=cfg_path)
+    src = drive.make("Heat.1995.1080p.mkv")
+
+    async def run():
+        app = KodiMediaTUI(config_path=cfg_path)
+        async with app.run_test() as pilot:
+            await pilot.click("#run_all")
+            # Wait briefly for worker thread to finish
+            for _ in range(40):
+                if not app.busy:
+                    break
+                await asyncio.sleep(0.05)
+            await pilot.pause()
+            assert not app.busy
+            assert_hardlinked(src, drive.movies / "Heat (1995)" / "Heat (1995).mkv")
+
+            # Delete source and click Cleanup Only
+            src.unlink()
+            await pilot.click("#cleanup")
+            for _ in range(40):
+                if not app.busy:
+                    break
+                await asyncio.sleep(0.05)
+            await pilot.pause()
+            assert not (drive.movies / "Heat (1995)").exists()
+
+    asyncio.run(run())

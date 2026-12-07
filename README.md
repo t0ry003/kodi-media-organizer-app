@@ -136,6 +136,26 @@ Add two video sources: `/Volumes/MediaDrive/Kodi/Movies` (content **Movies**) an
 
 ---
 
+## Running the TUI
+
+Launch the macOS Textual TUI anytime:
+
+```bash
+kodi-tui
+# or from the repo:
+uv run kodi-tui
+```
+
+Hotkeys inside the TUI:
+- `[1]` **Organize + Clean** — scan `Downloads/` (flat or `Movies/` + `TV Shows/` subfolders), hardlink everything new, and remove stale links & empty folders
+- `[2]` **Cleanup Only** — remove orphaned links, broken symlinks, and empty folders
+- `[3]` **Rebuild Map** — rebuild `.organizer_links_*.json` by matching inodes
+- `[4]` **Setup Workspace** — pick your `/Volumes/<Drive>`, create folders, save `config.toml`, and copy the qBittorrent command to your clipboard
+- `[5]` **Doctor** — verify APFS mount, same-volume hardlinks, and permissions
+- `[6]` **Hook Log** — view recent silent qBittorrent background runs from `~/Library/Logs/kodi-media-organizer.log`
+
+---
+
 ## CLI reference
 
 | Flag | qBittorrent | Description |

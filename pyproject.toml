@@ -6,7 +6,9 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.15"
 authors = [{ name = "t0ry003" }]
-dependencies = []
+dependencies = [
+    "textual>=1.0.0",
+]
 classifiers = [
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
@@ -15,6 +17,7 @@ classifiers = [
 
 [project.scripts]
 kodi-organize = "kodi_media_organizer.cli:main"
+kodi-tui = "kodi_media_organizer.tui:main"
 
 [dependency-groups]
 dev = ["pytest>=8.3"]
