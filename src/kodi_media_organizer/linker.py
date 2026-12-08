@@ -260,7 +260,10 @@ def rebuild_mappings(source_dir: Path, dest_root: Path, kind: str) -> tuple[int,
                 dst = Path(root, name)
                 scanned += 1
                 if dst.is_symlink():
-                    target = os.path.abspath(os.readlink(dst))
+                    raw_target = os.readlink(dst)
+                    if os.name == "nt" and raw_target.startswith("\\\\?\\"):
+                        raw_target = raw_target[4:]
+                    target = os.path.abspath(raw_target)
                     if os.path.exists(target):
                         mapping[os.path.abspath(dst)] = target
                     continue

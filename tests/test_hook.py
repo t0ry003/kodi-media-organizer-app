@@ -141,12 +141,30 @@ def test_dry_run_touches_nothing(drive):
     assert cli.main(drive.args(src.parent, "--dry-run")) == 0
     assert cli.main(drive.args(drive.downloads / "Heat.1995.1080p.mkv", "--dry-run")) == 0
     assert not drive.kodi.exists()
-    log_text = drive.log.read_text()
+    log_text = drive.log.read_text(encoding="utf-8")
     assert "[dry-run] would link" in log_text
     assert "Some Show - S01E01.mkv" in log_text
 
 
+def _symlinks_supported(tmp_dir: Path) -> bool:
+    if os.name != "nt":
+        return True
+    src = tmp_dir / ".sym_probe_src"
+    dst = tmp_dir / ".sym_probe_dst"
+    src.write_bytes(b"ok")
+    try:
+        os.symlink(src, dst)
+        return True
+    except OSError:
+        return False
+    finally:
+        dst.unlink(missing_ok=True)
+        src.unlink(missing_ok=True)
+
+
 def test_exdev_falls_back_to_symlink(drive, monkeypatch):
+    if not _symlinks_supported(drive.downloads):
+        pytest.skip("OS user lacks symlink privilege on Windows")
     src = drive.make("Heat.1995.1080p.mkv")
 
     def cross_device(*_a, **_k):
@@ -157,9 +175,9 @@ def test_exdev_falls_back_to_symlink(drive, monkeypatch):
 
     dst = drive.movies / "Heat (1995)" / "Heat (1995).mkv"
     assert dst.is_symlink()
-    assert Path(os.readlink(dst)) == src
+    assert dst.resolve() == src.resolve()
     assert dst.read_bytes() == src.read_bytes()
-    assert "falling back to symlink" in drive.log.read_text()
+    assert "falling back to symlink" in drive.log.read_text(encoding="utf-8")
 
 
 def test_other_link_errors_are_reported_not_symlinked(drive, monkeypatch):
@@ -198,7 +216,7 @@ def test_unmounted_volume_exits_cleanly(drive):
     rc = cli.main(drive.args(src, "--volume", "/Volumes/__kmo_definitely_not_mounted__"))
     assert rc == 0
     assert not drive.kodi.exists()
-    assert "is not mounted" in drive.log.read_text()
+    assert "is not mounted" in drive.log.read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="macOS /Volumes auto-detection")
@@ -221,7 +239,7 @@ def test_content_path_from_save_path_and_name(drive):
 
 def test_missing_content_path_is_not_fatal(drive):
     assert cli.main(drive.args(drive.downloads / "does-not-exist")) == 0
-    assert "does not exist" in drive.log.read_text()
+    assert "does not exist" in drive.log.read_text(encoding="utf-8")
 
 
 def test_missing_kodi_root_is_usage_error(drive):
@@ -246,7 +264,7 @@ def test_config_file_supplies_kodi_root(drive, tmp_path):
 def test_rotating_log_file_is_written(drive):
     src = drive.make("Heat.1995.1080p.mkv")
     cli.main(drive.args(src))
-    text = drive.log.read_text()
+    text = drive.log.read_text(encoding="utf-8")
     assert "kodi-organize" in text and "Hardlinked:" in text and "Finished:" in text
 
 
@@ -296,6 +314,8 @@ def test_no_clean_orphans_flag_skips_cleanup(drive):
 
 
 def test_broken_symlinks_are_cleaned_automatically(drive, monkeypatch):
+    if not _symlinks_supported(drive.downloads):
+        pytest.skip("OS user lacks symlink privilege on Windows")
     src = drive.make("Alien.1979.1080p.mkv")
     monkeypatch.setattr(linker.os, "link", lambda *_: (_ for _ in ()).throw(OSError(errno.EXDEV, "EXDEV")))
     assert cli.main(drive.args(src)) == 0

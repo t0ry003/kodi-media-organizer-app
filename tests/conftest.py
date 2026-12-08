@@ -8,9 +8,12 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path_factory, monkeypatch):
-    """Keep tests away from the real ~/Library/Logs, ~/.config and KODI_ORGANIZER_* settings."""
+    """Keep tests away from real home/AppData/Logs and KODI_ORGANIZER_* settings."""
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     for key in list(os.environ):
         if key.startswith("KODI_ORGANIZER_"):
             monkeypatch.delenv(key)

@@ -1,5 +1,6 @@
 import asyncio
 import os
+import tomllib
 
 import pytest
 from conftest import assert_hardlinked
@@ -22,9 +23,10 @@ def test_initialize_workspace_creates_folders_and_config(tmp_path):
     assert paths["movies_dest"].is_dir()
     assert paths["tv_dest"].is_dir()
     assert cfg_path.is_file()
-    text = cfg_path.read_text()
-    assert "clean_orphans = true" in text
-    assert str(drive_root / "Kodi") in text
+    text = cfg_path.read_text(encoding="utf-8")
+    parsed = tomllib.loads(text)
+    assert parsed["clean_orphans"] is True
+    assert parsed["kodi_root"] == str((drive_root / "Kodi").resolve())
 
 
 def test_scan_downloads_folder_handles_flat_and_category_subfolders(drive):
@@ -50,7 +52,7 @@ def test_tui_mounts_and_runs_organize_and_cleanup(drive, tmp_path):
 
     async def run():
         app = KodiMediaTUI(config_path=cfg_path)
-        async with app.run_test() as pilot:
+        async with app.run_test(size=(120, 40)) as pilot:
             await pilot.click("#run_all")
             # Wait briefly for worker thread to finish
             for _ in range(40):
@@ -74,20 +76,21 @@ def test_tui_mounts_and_runs_organize_and_cleanup(drive, tmp_path):
     asyncio.run(run())
 
 
-def test_tui_layout_has_no_sidebar_overflow_at_120x36(drive, tmp_path):
+def test_tui_layout_has_no_sidebar_overflow_at_120x40(drive, tmp_path):
     cfg_path = tmp_path / "config.toml"
     initialize_workspace(drive.root, config_path=cfg_path)
 
     async def run():
         app = KodiMediaTUI(config_path=cfg_path)
-        async with app.run_test(size=(120, 36)) as pilot:
+        async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             sb = app.query_one("#sidebar")
             assert sb.virtual_size.height <= sb.region.height
-            for sel in ("#topbar", "#metrics", "#actions_box", "#info_box", "#brand_card", "#logo_badge", "#main_pane", "#log"):
+            for sel in ("#topbar", "#metrics", "#actions_box", "#info_box", "#brand_card", "#logo_badge", "#brand_meta", "#main_pane", "#log"):
                 r = app.query_one(sel).region
                 assert r.width > 0 and r.height > 0, f"{sel} collapsed"
-            assert app.query_one("#logo_badge").region.height == 5
+            assert app.query_one("#logo_badge").region.height == 7
+            assert app.query_one("#brand_meta").region.height == 2
 
     asyncio.run(run())
 

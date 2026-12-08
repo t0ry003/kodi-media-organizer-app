@@ -152,7 +152,7 @@ def _run_doctor(
     log_file: Path | None,
 ) -> int:
     ok = True
-    print(f"kodi-organize {__version__} — environment check")
+    print(f"kodi-organize {__version__} - environment check")
     print("-" * 60)
     print(f"Python:      {sys.version.split()[0]} ({sys.executable})")
     print(f"Executable:  {Path(sys.argv[0]).resolve()}")

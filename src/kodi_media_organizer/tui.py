@@ -51,29 +51,34 @@ from .platform_mac import (
     volume_root,
 )
 
-# Pixel-art half-block logo matching assets/icon.svg (12x10 px -> 12 cols x 5 rows).
-# Uses only U+2580 (▀) so it renders with exact alignment in every macOS & Windows terminal.
+# High-resolution pixel-art half-block logo matching assets/icon.svg (24x14 px -> 24 cols x 7 rows).
+# Uses only U+2580 (▀) so it renders with crisp, exact alignment in every macOS & Windows terminal.
 _LOGO_PALETTE = {
-    ".": "#111827",  # card surface (transparent corners)
-    "b": "#1e293b",  # squircle rim
+    ".": "#111827",  # card surface (transparent outside squircle)
+    "r": "#1e293b",  # squircle rim
     "k": "#090e1a",  # squircle deep fill
-    "C": "#38bdf8",  # sky cyan (top diamond + left link)
-    "c": "#0c4a6e",  # cyan tint
-    "M": "#34d399",  # emerald (bottom diamond + right link)
-    "m": "#064e3b",  # emerald tint
-    "W": "#f8fafc",  # crisp white play arrow
+    "d": "#0f172a",  # center play badge fill
+    "C": "#38bdf8",  # bright sky cyan (top diamond + left link + center ring)
+    "c": "#0c4a6e",  # soft cyan fill
+    "M": "#34d399",  # bright emerald (bottom diamond + right link)
+    "m": "#064e3b",  # soft emerald fill
+    "W": "#f8fafc",  # crisp white play triangle
 }
 _LOGO_GRID = [
-    "..bbbbbbbb..",
-    ".bkkkCCkkkb.",
-    "bkkCCccMMkkb",
-    "bCCkkCCkkMMb",
-    "bCkkCWkCkkMb",
-    "bCkkCWWCkkMb",
-    "bCCkkCCkkMMb",
-    "bkkCCmmMMkkb",
-    ".bkkkMMkkkb.",
-    "..bbbbbbbb..",
+    "...........CC...........",
+    ".........CCccCC.........",
+    "........CccccccC........",
+    "..CCCCCC..CCCC..MMMMMM..",
+    "..CCkkkkCddWdddMkkkkMM..",
+    "..CkkkkkCddWWddMkkkkkM..",
+    "..CkkkkkCddWWWdMkkkkkM..",
+    "..CkkkkkCddWWddMkkkkkM..",
+    "..CCkkkkCddWdddMkkkkMM..",
+    "..CCCCCC..CCCC..MMMMMM..",
+    "........MmmmmmmM........",
+    ".........MMmmMM.........",
+    "...........MM...........",
+    "........................",
 ]
 
 
@@ -686,28 +691,24 @@ class KodiMediaTUI(App):
         background: #111827;
         border: round #1e293b;
         height: 1fr;
-        min-height: 7;
+        min-height: 11;
         padding: 0 1;
         margin-bottom: 0;
         align: center middle;
     }
 
-    #brand_inner {
-        height: 5;
-        width: 100%;
-        align: center middle;
-    }
-
     #logo_badge {
-        width: 12;
-        height: 5;
-        margin-right: 1;
+        width: 24;
+        height: 7;
+        content-align: center middle;
     }
 
     #brand_meta {
-        width: 1fr;
-        height: 5;
-        content-align: left middle;
+        width: 100%;
+        height: 2;
+        margin-top: 0;
+        text-align: center;
+        content-align: center middle;
     }
 
     /* Uniform, sleek borderless sidebar action rows */
@@ -989,16 +990,12 @@ class KodiMediaTUI(App):
                     yield Static("", id="config_summary")
 
                 with Vertical(id="brand_card"):
-                    with Horizontal(id="brand_inner"):
-                        yield Static(PIXEL_LOGO_MARKUP, id="logo_badge")
-                        yield Static(
-                            f"[bold #f8fafc]Kodi Media[/]\n"
-                            f"[bold #38bdf8]Organizer[/]\n"
-                            f"[bold #34d399]v{__version__}[/]\n"
-                            f"[#94a3b8]{plat}[/]\n"
-                            f"[#64748b]MIT · uv[/]",
-                            id="brand_meta",
-                        )
+                    yield Static(PIXEL_LOGO_MARKUP, id="logo_badge")
+                    yield Static(
+                        f"[bold #f8fafc]Kodi Media[/] [bold #38bdf8]Organizer[/]\n"
+                        f"[bold #34d399]v{__version__}[/] [#475569]·[/] [#94a3b8]{plat}[/] [#475569]·[/] [#64748b]MIT[/]",
+                        id="brand_meta",
+                    )
 
             with Vertical(id="main_pane"):
                 with TabbedContent(id="tabs"):
