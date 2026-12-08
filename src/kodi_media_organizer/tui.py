@@ -38,7 +38,7 @@ from textual.widgets import (
 )
 
 from . import __version__, cli, linker
-from .logo import LOGO_LARGE, LOGO_SMALL, select_logo
+from .logo import select_logo
 from .organizer import MOVIE, TV, OrganizerConfig, Torrent, organize
 from .parser import is_macos_junk
 from .platform_mac import (
@@ -643,16 +643,16 @@ class KodiMediaTUI(App):
     }
 
     #brand_card {
-        background: #090e1a;
-        border: none;
+        background: #111827;
+        border: round #1e293b;
         height: 1fr;
-        min-height: 10;
-        padding: 0;
+        min-height: 11;
+        padding: 0 1;
         margin-bottom: 0;
         align: center middle;
     }
 
-    #logo_badge {
+    #brand_logo {
         width: 100%;
         height: auto;
         text-align: center;
@@ -662,7 +662,6 @@ class KodiMediaTUI(App):
     #brand_meta {
         width: 100%;
         height: 2;
-        margin-top: 0;
         text-align: center;
         content-align: center middle;
     }
@@ -946,7 +945,7 @@ class KodiMediaTUI(App):
                     yield Static("", id="config_summary")
 
                 with Vertical(id="brand_card"):
-                    yield Static(LOGO_SMALL, id="logo_badge")
+                    yield Static(select_logo(40), id="brand_logo")
                     yield Static(
                         f"[bold #f8fafc]Kodi Media[/] [bold #38bdf8]Organizer[/]\n"
                         f"[bold #34d399]v{__version__}[/] [#475569]·[/] [#94a3b8]{plat}[/] [#475569]·[/] [#64748b]MIT[/]",
@@ -990,7 +989,7 @@ class KodiMediaTUI(App):
         self._fit_logo()
 
     def _fit_logo(self) -> None:
-        self.query_one("#logo_badge", Static).update(select_logo(self.size.height))
+        self.query_one("#brand_logo", Static).update(select_logo(self.size.height))
 
     def _tick_clock(self) -> None:
         self.query_one("#clock", Static).update(datetime.datetime.now().strftime("%H:%M:%S"))

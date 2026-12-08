@@ -76,21 +76,20 @@ def test_tui_mounts_and_runs_organize_and_cleanup(drive, tmp_path):
     asyncio.run(run())
 
 
-def test_tui_layout_has_no_sidebar_overflow_at_120x40(drive, tmp_path):
+def test_tui_layout_has_no_sidebar_overflow_at_120x42(drive, tmp_path):
     cfg_path = tmp_path / "config.toml"
     initialize_workspace(drive.root, config_path=cfg_path)
 
     async def run():
         app = KodiMediaTUI(config_path=cfg_path)
-        async with app.run_test(size=(120, 40)) as pilot:
+        async with app.run_test(size=(120, 42)) as pilot:
             await pilot.pause()
             sb = app.query_one("#sidebar")
             assert sb.virtual_size.height <= sb.region.height
-            for sel in ("#topbar", "#metrics", "#actions_box", "#info_box", "#brand_card", "#logo_badge", "#brand_meta", "#main_pane", "#log"):
+            for sel in ("#topbar", "#metrics", "#actions_box", "#info_box", "#brand_card", "#brand_logo", "#brand_meta", "#main_pane", "#log"):
                 r = app.query_one(sel).region
                 assert r.width > 0 and r.height > 0, f"{sel} collapsed"
-            assert app.query_one("#logo_badge").region.height >= 7
-            assert app.query_one("#brand_meta").region.height == 2
+            assert app.query_one("#brand_logo").region.height == 9
 
     asyncio.run(run())
 

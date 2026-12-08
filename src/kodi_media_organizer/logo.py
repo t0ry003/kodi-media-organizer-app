@@ -1,106 +1,137 @@
-"""Hand-crafted pure-Python pixel-art logos matching ``assets/icon.svg``.
+"""High-resolution Unicode Braille renderer of ``assets/icon.svg`` for the TUI.
 
-Two crisp flat-palette resolutions (zero blurry gradients, zero SVG rasterizing):
-- ``LOGO_LARGE`` (26x20 px -> 26 cols x 10 rows): full detail for standard/large terminals
-- ``LOGO_SMALL`` (20x16 px -> 20 cols x 8 rows): compact detail for shorter terminals
-
-Rendered with a zero-hairline bright-on-dark strategy:
-- Identical top/bottom pixels emit a solid space ``[on color] [/]`` (no block glyph).
-- Differing pairs always put the *darker* color in the background and the *brighter*
-  color in the foreground (using ``▀`` or ``▄``), eliminating bright font-seam leaks.
+Each character cell holds a 2x4 Braille dot matrix (8 sub-pixels per cell) drawn
+strictly in foreground color over the card background — giving 1,000–1,920 sub-pixels
+of crisp, curved detail with zero half-block hairline seams in any macOS or Windows
+terminal, and smooth automatic resizing across terminal heights.
 """
 
 from __future__ import annotations
 
-_PALETTE: dict[str, str] = {
-    ".": "#090e1a",  # screen canvas (transparent outside rounded squircle)
-    "B": "#234066",  # squircle rim (top-left cyan-slate)
-    "G": "#115e59",  # squircle rim (bottom-right emerald-slate)
-    "k": "#0f172a",  # clean flat dark-slate squircle interior
-    "d": "#090e1a",  # circular center play badge interior
-    "C": "#38bdf8",  # bright sky cyan (top diamond, left link, center ring)
-    "c": "#0c4a6e",  # flat dark cyan diamond fill
-    "M": "#34d399",  # bright emerald (bottom diamond, right link)
-    "m": "#064e3b",  # flat dark emerald diamond fill
-    "W": "#ffffff",  # pure white play triangle
+import math
+
+# Standard Unicode Braille (U+2800) sub-pixel dot bit masks: (dx, dy) -> bit
+_BRAILLE_BITS: tuple[tuple[int, int, int], ...] = (
+    (0, 0, 0x01),
+    (0, 1, 0x02),
+    (0, 2, 0x04),
+    (1, 0, 0x08),
+    (1, 1, 0x10),
+    (1, 2, 0x20),
+    (0, 3, 0x40),
+    (1, 3, 0x80),
+)
+
+_PRIORITY: dict[str, int] = {
+    "#ffffff": 5,  # center play triangle
+    "#38bdf8": 4,  # sky cyan (left link, top diamond, center ring)
+    "#34d399": 4,  # emerald (right link, bottom diamond)
+    "#3b82f6": 2,  # squircle top-left rim
+    "#2dd4bf": 2,  # squircle bottom-right rim
+    "#334155": 1,  # squircle mid rim
 }
 
-# High-resolution hand-crafted pixel art: 26x20 pixels -> 26 cols x 10 rows (true visual square)
-_GRID_LARGE: tuple[str, ...] = (
-    "....BBBBBBBBBBBBBBBBBB....",
-    "..BBkkkkkkkkkkkkkkkkkkBB..",
-    ".BkkkkkkkkkkCCkkkkkkkkkkB.",
-    ".BkkkkkkkkkCccCkkkkkkkkkB.",
-    "BkkkkkkkkkCcCCcCkkkkkkkkkB",
-    "BkkkkkkkkCccccccCkkkkkkkkB",
-    "BkkkCCCCCCkCCCCkMMMMMMkkkB",
-    "BkkCCkkkkkCWdddCkkkkkMMkkB",
-    "BkCCkkkkkCdWWdddCkkkkkMMkB",
-    "BkCkkkkkkCdWWWWdCkkkkkkMkB",
-    "GkCkkkkkkCdWWWWdCkkkkkkMkG",
-    "GkCCkkkkkCdWWdddCkkkkkMMkG",
-    "GkkCCkkkkkCWdddCkkkkkMMkkG",
-    "GkkkCCCCCCkCCCCkMMMMMMkkkG",
-    "GkkkkkkkkMmmmmmmMkkkkkkkkG",
-    "GkkkkkkkkkMmMMmMkkkkkkkkkG",
-    ".GkkkkkkkkkMmmMkkkkkkkkkG.",
-    ".GkkkkkkkkkkMMkkkkkkkkkkG.",
-    "..GGkkkkkkkkkkkkkkkkkkGG..",
-    "....GGGGGGGGGGGGGGGGGG....",
-)
-
-# Compact hand-crafted pixel art: 20x16 pixels -> 20 cols x 8 rows (true visual square)
-_GRID_SMALL: tuple[str, ...] = (
-    "...BBBBBBBBBBBBBB...",
-    ".BBkkkkkkkkkkkkkkBB.",
-    ".BkkkkkkkCCkkkkkkkB.",
-    "BkkkkkkkCccCkkkkkkkB",
-    "BkkkkkkCccccCkkkkkkB",
-    "BkkCCCCkCCCCkMMMMkkB",
-    "BkCCkkkCdWddCkkkMMkB",
-    "BkCkkkCddWWddCkkkMkB",
-    "GkCkkkCddWWWdCkkkMkG",
-    "GkCCkkkCdWddCkkkMMkG",
-    "GkkCCCCkCCCCkMMMMkkG",
-    "GkkkkkkMmmmmMkkkkkkG",
-    "GkkkkkkkMmmMkkkkkkkG",
-    ".GkkkkkkkMMkkkkkkkG.",
-    ".GGkkkkkkkkkkkkkkGG.",
-    "...GGGGGGGGGGGGGG...",
-)
+_CACHE: dict[tuple[int, int], str] = {}
 
 
-def _luma(hex_col: str) -> float:
-    return (
-        0.299 * int(hex_col[1:3], 16)
-        + 0.587 * int(hex_col[3:5], 16)
-        + 0.114 * int(hex_col[5:7], 16)
-    )
+def _sd_rrect(px: float, py: float, cx: float, cy: float, hx: float, hy: float, r: float) -> float:
+    dx = abs(px - cx) - (hx - r)
+    dy = abs(py - cy) - (hy - r)
+    return math.hypot(max(dx, 0.0), max(dy, 0.0)) + min(max(dx, dy), 0.0) - r
 
 
-def render_grid(grid: tuple[str, ...]) -> str:
-    """Convert an even-row flat pixel grid into zero-hairline Rich markup."""
-    width = len(grid[0])
-    assert len(grid) % 2 == 0 and all(len(r) == width for r in grid)
+def _sd_diamond(px: float, py: float, cx: float, cy: float, r: float) -> float:
+    return (abs(px - cx) + abs(py - cy) - r) / 1.4142135623730951
+
+
+def _in_tri(
+    px: float, py: float,
+    ax: float, ay: float, bx: float, by: float, cx: float, cy: float,
+) -> bool:
+    d1 = (px - cx) * (ay - cy) - (ax - cx) * (py - cy)
+    d2 = (px - ax) * (by - ay) - (bx - ax) * (py - ay)
+    d3 = (px - bx) * (cy - by) - (cx - bx) * (py - by)
+    return not ((d1 < 0 or d2 < 0 or d3 < 0) and (d1 > 0 or d2 > 0 or d3 > 0))
+
+
+def _sample(x: float, y: float) -> tuple[bool, str]:
+    """Sample ``assets/icon.svg`` geometry in its 256x256 viewBox."""
+    d_sq = _sd_rrect(x, y, 128.0, 128.0, 120.0, 120.0, 54.0)
+    if -6.5 <= d_sq <= 2.0:
+        t = (x + y) / 512.0
+        if t < 0.36:
+            return True, "#3b82f6"
+        if t > 0.64:
+            return True, "#2dd4bf"
+        return True, "#334155"
+    if d_sq > 2.0:
+        return False, ""
+
+    # Center circular play badge + pure-white play triangle
+    d_c = math.hypot(x - 128.0, y - 128.0)
+    if d_c <= 30.5:
+        if _in_tri(x, y, 118.0, 110.0, 147.0, 128.0, 118.0, 146.0):
+            return True, "#ffffff"
+        if d_c >= 23.0:
+            return True, "#38bdf8"
+        return False, ""
+
+    # Interlocking rounded hardlink rings (left sky-cyan, right emerald)
+    if abs(_sd_rrect(x, y, 86.0, 128.0, 40.0, 26.0, 26.0)) <= 7.5:
+        return True, "#38bdf8"
+    if abs(_sd_rrect(x, y, 170.0, 128.0, 40.0, 26.0, 26.0)) <= 7.5:
+        return True, "#34d399"
+
+    # Top cyan diamond + dot
+    if abs(_sd_diamond(x, y, 128.0, 76.0, 38.0)) <= 5.0 or math.hypot(x - 128.0, y - 58.0) <= 6.5:
+        return True, "#38bdf8"
+
+    # Bottom emerald diamond + dot
+    if abs(_sd_diamond(x, y, 128.0, 180.0, 38.0)) <= 5.0 or math.hypot(x - 128.0, y - 198.0) <= 6.5:
+        return True, "#34d399"
+
+    return False, ""
+
+
+def render_braille_logo(cols: int = 22, rows: int = 9) -> str:
+    """Render ``assets/icon.svg`` as crisp colored Braille art (``cols*2`` x ``rows*4`` dots)."""
+    key = (cols, rows)
+    if key in _CACHE:
+        return _CACHE[key]
+
+    w, h = cols * 2.0, rows * 4.0
     lines: list[str] = []
-    for y in range(0, len(grid), 2):
-        cells: list[str] = []
-        for t_ch, b_ch in zip(grid[y], grid[y + 1]):
-            t, b = _PALETTE[t_ch], _PALETTE[b_ch]
-            if t == b:
-                cells.append(f"[on {t}] [/]")
-            elif _luma(t) >= _luma(b):
-                cells.append(f"[{t} on {b}]▀[/]")
+    for cy in range(rows):
+        row_out: list[str] = []
+        for cx in range(cols):
+            mask = 0
+            best_col = ""
+            best_p = -1
+            for dx, dy, bit in _BRAILLE_BITS:
+                u = (cx * 2 + dx + 0.5) * (256.0 / w)
+                v = (cy * 4 + dy + 0.5) * (256.0 / h)
+                on, col = _sample(u, v)
+                if on:
+                    mask |= bit
+                    p = _PRIORITY.get(col, 0)
+                    if p > best_p:
+                        best_p = p
+                        best_col = col
+            if mask:
+                row_out.append(f"[{best_col}]{chr(0x2800 + mask)}[/]")
             else:
-                cells.append(f"[{b} on {t}]▄[/]")
-        lines.append("".join(cells))
-    return "\n".join(lines)
+                row_out.append(" ")
+        lines.append("".join(row_out))
 
-
-LOGO_LARGE = render_grid(_GRID_LARGE)
-LOGO_SMALL = render_grid(_GRID_SMALL)
+    result = "\n".join(lines)
+    _CACHE[key] = result
+    return result
 
 
 def select_logo(terminal_height: int) -> str:
-    """Return high-res ``LOGO_LARGE`` (10 rows) when room allows, else ``LOGO_SMALL`` (8 rows)."""
-    return LOGO_LARGE if terminal_height >= 41 else LOGO_SMALL
+    """Automatically pick the sharpest square Braille resolution for the terminal height."""
+    if terminal_height >= 44:
+        return render_braille_logo(24, 10)  # 48x40 sub-pixels
+    if terminal_height >= 40:
+        return render_braille_logo(22, 9)   # 44x36 sub-pixels
+    return render_braille_logo(18, 7)       # 36x28 sub-pixels
