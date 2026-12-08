@@ -52,55 +52,66 @@ from .platform_mac import (
 )
 
 # ---------------------------------------------------------------------------
-# Crisp flat-palette pixel-art replica of assets/icon.svg (20x16 px -> 20 cols x 8 rows)
-# Aspect-compensated for real monospace terminals so it displays as a true square
-# with clean rounded squircle corners and zero blurry anti-aliasing.
+# Pure-space zero-glitch pixel-art replica of assets/icon.svg.
+# Every pixel is 2 solid background spaces ("[on #hex]  [/]") — zero half-block
+# glyphs (▀/▄), so there are NEVER hairline seams or font shifts in any terminal,
+# and 2 cols x 1 row forms a true 1:1 square pixel in macOS & Windows fonts.
 # ---------------------------------------------------------------------------
 _LOGO_PALETTE = {
     ".": "#090e1a",  # screen canvas (transparent outside rounded squircle)
-    "B": "#1e3a5f",  # crisp squircle border (top/left cyan-slate)
-    "G": "#134e4a",  # crisp squircle border (bottom/right mint-slate)
-    "k": "#0f172a",  # clean flat dark slate squircle interior
-    "d": "#090e1a",  # dark center play circle fill
+    "B": "#1e3a5f",  # squircle border (top/left cyan-slate)
+    "G": "#134e4a",  # squircle border (bottom/right emerald-slate)
+    "k": "#0f172a",  # flat dark slate squircle interior
     "C": "#38bdf8",  # bright sky cyan (top diamond + left link + center ring)
     "c": "#0c4a6e",  # flat dark cyan diamond fill
     "M": "#34d399",  # bright emerald (bottom diamond + right link)
     "m": "#064e3b",  # flat dark emerald diamond fill
-    "W": "#ffffff",  # pure crisp white play triangle
 }
 
-_LOGO_GRID = [
-    "...BBBBBBBBBBBBBB...",
-    ".BBkkkkkkkkkkkkkkBB.",
-    ".BkkkkkkkCCkkkkkkkB.",
-    "BkkkkkkkCccCkkkkkkkB",
-    "BkkkkkkCccccCkkkkkkB",
-    "BkCCCCCkCCCCkMMMMMkB",
-    "BkCkkkkCdWddCkkkkMkB",
-    "BkCkkkkCdWWdCkkkkMkB",
-    "BkCkkkkCdWWWCkkkkMkG",
-    "BkCkkkkCdWWdCkkkkMkG",
-    "BkCkkkkCdWddCkkkkMkG",
-    "GkCCCCCkCCCCkMMMMMkG",
-    "GkkkkkkMmmmmMkkkkkkG",
-    "GkkkkkkkMmmMkkkkkkkG",
-    ".GkkkkkkkMMkkkkkkkG.",
-    "...GGGGGGGGGGGGGG...",
+# 11x11 pixels -> 22 cols x 11 rows (full fidelity, used when terminal height >= 42)
+_LOGO_GRID_11 = [
+    "..BBBBBBB..",
+    ".BkkkCkkkB.",
+    "BkkkCcCkkkB",
+    "BkCCCkMMMkB",
+    "BCkkkCkkkMB",
+    "BCkkCPCkkMB",
+    "BCkkkCkkkMG",
+    "GkCCCkMMMkG",
+    "GkkkMmMkkkG",
+    ".GkkkMkkkG.",
+    "..GGGGGGG..",
+]
+
+# 9x9 pixels -> 18 cols x 9 rows (compact fidelity, used on shorter terminals)
+_LOGO_GRID_9 = [
+    ".BBBBBBB.",
+    "BkkkCkkkB",
+    "BkCCkMMkB",
+    "BCkkCkkMB",
+    "BCkCPCkMB",
+    "BCkkCkkMG",
+    "GkCCkMMkG",
+    "GkkkMkkkG",
+    ".GGGGGGG.",
 ]
 
 
-def render_icon_pixel_art() -> str:
-    """Render the flat-palette 20x16 (20 cols x 8 rows) rounded-squircle pixel-art logo."""
-    return "\n".join(
-        "".join(
-            f"[{_LOGO_PALETTE[t]} on {_LOGO_PALETTE[b]}]▀[/]"
-            for t, b in zip(_LOGO_GRID[y], _LOGO_GRID[y + 1])
-        )
-        for y in range(0, len(_LOGO_GRID), 2)
-    )
+def render_icon_pixel_art(compact: bool = False) -> str:
+    """Render the zero-seam pure-space pixel-art logo (11x11 or compact 9x9)."""
+    grid = _LOGO_GRID_9 if compact else _LOGO_GRID_11
+    lines: list[str] = []
+    for row in grid:
+        cells = [
+            "[bold #ffffff on #090e1a]▶ [/]" if ch == "P" else f"[on {_LOGO_PALETTE[ch]}]  [/]"
+            for ch in row
+        ]
+        lines.append("".join(cells))
+    return "\n".join(lines)
 
 
-PIXEL_LOGO_MARKUP = render_icon_pixel_art()
+PIXEL_LOGO_LARGE = render_icon_pixel_art(compact=False)
+PIXEL_LOGO_COMPACT = render_icon_pixel_art(compact=True)
 
 log = logging.getLogger("kodi_media_organizer")
 
@@ -996,7 +1007,7 @@ class KodiMediaTUI(App):
                     yield Static("", id="config_summary")
 
                 with Vertical(id="brand_card"):
-                    yield Static(PIXEL_LOGO_MARKUP, id="logo_badge")
+                    yield Static(PIXEL_LOGO_COMPACT, id="logo_badge")
                     yield Static(
                         f"[bold #f8fafc]Kodi Media[/] [bold #38bdf8]Organizer[/]\n"
                         f"[bold #34d399]v{__version__}[/] [#475569]·[/] [#94a3b8]{plat}[/] [#475569]·[/] [#64748b]MIT[/]",
@@ -1032,8 +1043,16 @@ class KodiMediaTUI(App):
         self._render_setup_guide()
         if not self._resolve_paths()["kodi_root"]:
             self.query_one("#tabs", TabbedContent).active = "tab_guide"
+        self._fit_logo()
         self.set_interval(0.15, self._poll_logs)
         self.set_interval(1.0, self._tick_clock)
+
+    def on_resize(self) -> None:
+        self._fit_logo()
+
+    def _fit_logo(self) -> None:
+        use_large = self.size.height >= 42
+        self.query_one("#logo_badge", Static).update(PIXEL_LOGO_LARGE if use_large else PIXEL_LOGO_COMPACT)
 
     def _tick_clock(self) -> None:
         self.query_one("#clock", Static).update(datetime.datetime.now().strftime("%H:%M:%S"))
