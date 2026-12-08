@@ -661,7 +661,7 @@ class KodiMediaTUI(App):
 
     #brand_meta {
         width: 100%;
-        height: 2;
+        height: 3;
         text-align: center;
         content-align: center middle;
     }
@@ -944,10 +944,12 @@ class KodiMediaTUI(App):
                     yield LoadingIndicator(id="spinner")
                     yield Static("", id="config_summary")
 
+                fs_tag = "NTFS" if os.name == "nt" else ("APFS" if sys.platform == "darwin" else "POSIX")
                 with Vertical(id="brand_card"):
-                    yield Static(select_logo(40), id="brand_logo")
+                    yield Static(select_logo(42), id="brand_logo")
                     yield Static(
                         f"[bold #f8fafc]Kodi Media[/] [bold #38bdf8]Organizer[/]\n"
+                        f"[#38bdf8]qBit[/] [#475569]──▶[/] [#34d399]{fs_tag} 0B[/] [#475569]──▶[/] [#f8fafc]Kodi[/]\n"
                         f"[bold #34d399]v{__version__}[/] [#475569]·[/] [#94a3b8]{plat}[/] [#475569]·[/] [#64748b]MIT[/]",
                         id="brand_meta",
                     )

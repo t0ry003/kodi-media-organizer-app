@@ -130,8 +130,10 @@ def render_braille_logo(cols: int = 22, rows: int = 9) -> str:
 
 def select_logo(terminal_height: int) -> str:
     """Automatically pick the sharpest square Braille resolution for the terminal height."""
-    if terminal_height >= 44:
+    if terminal_height >= 45:
         return render_braille_logo(24, 10)  # 48x40 sub-pixels
-    if terminal_height >= 40:
+    if terminal_height >= 43:
         return render_braille_logo(22, 9)   # 44x36 sub-pixels
+    if terminal_height >= 41:
+        return render_braille_logo(20, 8)   # 40x32 sub-pixels
     return render_braille_logo(18, 7)       # 36x28 sub-pixels
