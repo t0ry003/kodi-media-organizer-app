@@ -38,6 +38,7 @@ from textual.widgets import (
 )
 
 from . import __version__, cli, linker
+from .logo import LOGO_LARGE, LOGO_SMALL, select_logo
 from .organizer import MOVIE, TV, OrganizerConfig, Torrent, organize
 from .parser import is_macos_junk
 from .platform_mac import (
@@ -50,68 +51,6 @@ from .platform_mac import (
     volume_fstype,
     volume_root,
 )
-
-# ---------------------------------------------------------------------------
-# Pure-space zero-glitch pixel-art replica of assets/icon.svg.
-# Every pixel is 2 solid background spaces ("[on #hex]  [/]") — zero half-block
-# glyphs (▀/▄), so there are NEVER hairline seams or font shifts in any terminal,
-# and 2 cols x 1 row forms a true 1:1 square pixel in macOS & Windows fonts.
-# ---------------------------------------------------------------------------
-_LOGO_PALETTE = {
-    ".": "#090e1a",  # screen canvas (transparent outside rounded squircle)
-    "B": "#1e3a5f",  # squircle border (top/left cyan-slate)
-    "G": "#134e4a",  # squircle border (bottom/right emerald-slate)
-    "k": "#0f172a",  # flat dark slate squircle interior
-    "C": "#38bdf8",  # bright sky cyan (top diamond + left link + center ring)
-    "c": "#0c4a6e",  # flat dark cyan diamond fill
-    "M": "#34d399",  # bright emerald (bottom diamond + right link)
-    "m": "#064e3b",  # flat dark emerald diamond fill
-}
-
-# 11x11 pixels -> 22 cols x 11 rows (full fidelity, used when terminal height >= 42)
-_LOGO_GRID_11 = [
-    "..BBBBBBB..",
-    ".BkkkCkkkB.",
-    "BkkkCcCkkkB",
-    "BkCCCkMMMkB",
-    "BCkkkCkkkMB",
-    "BCkkCPCkkMB",
-    "BCkkkCkkkMG",
-    "GkCCCkMMMkG",
-    "GkkkMmMkkkG",
-    ".GkkkMkkkG.",
-    "..GGGGGGG..",
-]
-
-# 9x9 pixels -> 18 cols x 9 rows (compact fidelity, used on shorter terminals)
-_LOGO_GRID_9 = [
-    ".BBBBBBB.",
-    "BkkkCkkkB",
-    "BkCCkMMkB",
-    "BCkkCkkMB",
-    "BCkCPCkMB",
-    "BCkkCkkMG",
-    "GkCCkMMkG",
-    "GkkkMkkkG",
-    ".GGGGGGG.",
-]
-
-
-def render_icon_pixel_art(compact: bool = False) -> str:
-    """Render the zero-seam pure-space pixel-art logo (11x11 or compact 9x9)."""
-    grid = _LOGO_GRID_9 if compact else _LOGO_GRID_11
-    lines: list[str] = []
-    for row in grid:
-        cells = [
-            "[bold #ffffff on #090e1a]▶ [/]" if ch == "P" else f"[on {_LOGO_PALETTE[ch]}]  [/]"
-            for ch in row
-        ]
-        lines.append("".join(cells))
-    return "\n".join(lines)
-
-
-PIXEL_LOGO_LARGE = render_icon_pixel_art(compact=False)
-PIXEL_LOGO_COMPACT = render_icon_pixel_art(compact=True)
 
 log = logging.getLogger("kodi_media_organizer")
 
@@ -1007,7 +946,7 @@ class KodiMediaTUI(App):
                     yield Static("", id="config_summary")
 
                 with Vertical(id="brand_card"):
-                    yield Static(PIXEL_LOGO_COMPACT, id="logo_badge")
+                    yield Static(LOGO_SMALL, id="logo_badge")
                     yield Static(
                         f"[bold #f8fafc]Kodi Media[/] [bold #38bdf8]Organizer[/]\n"
                         f"[bold #34d399]v{__version__}[/] [#475569]·[/] [#94a3b8]{plat}[/] [#475569]·[/] [#64748b]MIT[/]",
@@ -1051,8 +990,7 @@ class KodiMediaTUI(App):
         self._fit_logo()
 
     def _fit_logo(self) -> None:
-        use_large = self.size.height >= 42
-        self.query_one("#logo_badge", Static).update(PIXEL_LOGO_LARGE if use_large else PIXEL_LOGO_COMPACT)
+        self.query_one("#logo_badge", Static).update(select_logo(self.size.height))
 
     def _tick_clock(self) -> None:
         self.query_one("#clock", Static).update(datetime.datetime.now().strftime("%H:%M:%S"))
