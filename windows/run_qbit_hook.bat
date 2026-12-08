@@ -1,13 +1,18 @@
 @echo off
 setlocal
-cd /d %~dp0
+cd /d %~dp0..
 
-if exist "dist\QbitMediaHook.exe" (
-  dist\QbitMediaHook.exe %*
-) else if exist ".venv\Scripts\python.exe" (
-  .venv\Scripts\python.exe qbit_postprocess.py %*
+if exist "windows\dist\QbitMediaHook.exe" (
+  windows\dist\QbitMediaHook.exe %*
+) else if exist ".venv\Scripts\kodi-organize.exe" (
+  .venv\Scripts\kodi-organize.exe %*
 ) else (
-  py -3 qbit_postprocess.py %*
+  where kodi-organize >nul 2>&1
+  if not errorlevel 1 (
+    kodi-organize %*
+  ) else (
+    uv run kodi-organize %*
+  )
 )
 
 endlocal

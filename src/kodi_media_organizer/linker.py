@@ -23,6 +23,8 @@ log = logging.getLogger("kodi_media_organizer")
 
 # Errors that mean "hardlinks are impossible here" -> fall back to a symlink.
 _FALLBACK_ERRNOS = {errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EMLINK}
+# Windows equivalents: INVALID_FUNCTION (exFAT), NOT_SAME_DEVICE, NOT_SUPPORTED, TOO_MANY_LINKS.
+_FALLBACK_WINERRORS = {1, 17, 50, 1142}
 
 
 class LinkStatus(StrEnum):
@@ -61,10 +63,11 @@ def _make_link(src: Path, dst: Path) -> str:
         os.link(src, dst)
         return "hardlink"
     except OSError as exc:
-        if exc.errno not in _FALLBACK_ERRNOS:
+        winerror = getattr(exc, "winerror", None)
+        if exc.errno not in _FALLBACK_ERRNOS and winerror not in _FALLBACK_WINERRORS:
             raise
         log.warning("Hardlink not possible (%s: %s); falling back to symlink: %s",
-                    errno.errorcode.get(exc.errno, exc.errno), exc.strerror, dst)
+                    errno.errorcode.get(exc.errno, winerror or exc.errno), exc.strerror, dst)
         os.symlink(src, dst)
         return "symlink"
 

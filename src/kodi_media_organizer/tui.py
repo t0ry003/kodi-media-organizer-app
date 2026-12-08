@@ -1,4 +1,4 @@
-"""Modern macOS Textual TUI for Kodi Media Organizer.
+"""Modern cross-platform (macOS & Windows) Dark Slate Textual TUI for Kodi Media Organizer.
 
 Run with ``kodi-tui`` (or ``uv run kodi-tui``).
 """
@@ -44,10 +44,21 @@ from .platform_mac import (
     DEFAULT_CONFIG_FILE,
     DEFAULT_LOCK_FILE,
     DEFAULT_LOG_FILE,
+    platform_label,
     run_lock,
     unmounted_volumes,
     volume_fstype,
     volume_root,
+)
+
+# 3-row vector-inspired terminal logo matching assets/icon.svg:
+#   Top cyan diamond (#38bdf8)
+#   Interlocking cyan & emerald hardlink rings + crisp white play badge
+#   Bottom emerald diamond (#34d399)
+BRAND_LOGO_MARKUP = (
+    "  [#38bdf8]◢▀◣[/]\n"
+    "[#38bdf8]◖[/][bold #f8fafc on #090e1a] ▶ [/][#34d399]◗[/]\n"
+    "  [#34d399]◥▄◤[/]"
 )
 
 log = logging.getLogger("kodi_media_organizer")
@@ -66,8 +77,14 @@ _SKIP_TOP_FOLDERS = {"incomplete", "temp", "tmp", "partial", ".trashes", ".spotl
 
 
 def _mounted_external_volumes() -> list[Path]:
-    volumes = Path("/Volumes")
     found: list[Path] = []
+    if os.name == "nt":
+        for letter in "DEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:\\")
+            if drive.exists():
+                found.append(drive)
+        return found
+    volumes = Path("/Volumes")
     if volumes.is_dir():
         for entry in sorted(volumes.iterdir()):
             if entry.name.startswith(".") or entry.is_symlink():
@@ -81,36 +98,59 @@ def _mounted_external_volumes() -> list[Path]:
 
 def _detect_default_drive() -> str:
     vols = _mounted_external_volumes()
-    return str(vols[0]) if vols else "/Volumes/MediaDrive"
+    if vols:
+        if os.name == "nt":
+            return str(vols[0] / "Media")
+        return str(vols[0])
+    return r"D:\Media" if os.name == "nt" else "/Volumes/MediaDrive"
 
 
 def _kodi_organize_executable() -> Path:
-    local_bin = Path.home() / ".local" / "bin" / "kodi-organize"
-    if local_bin.exists() and os.access(local_bin, os.X_OK):
+    exe_name = "kodi-organize.exe" if os.name == "nt" else "kodi-organize"
+    local_bin = Path.home() / ".local" / "bin" / exe_name
+    if local_bin.exists() and (os.name == "nt" or os.access(local_bin, os.X_OK)):
         return local_bin
-    venv_bin = Path(sys.executable).parent / "kodi-organize"
+    venv_bin = Path(sys.executable).parent / exe_name
     if venv_bin.exists():
         return venv_bin
-    return Path("kodi-organize")
+    return Path(exe_name)
 
 
 def _is_on_path(cmd: str) -> bool:
-    return shutil.which(cmd) is not None or (Path.home() / ".local" / "bin" / cmd).exists()
+    exe = f"{cmd}.exe" if os.name == "nt" else cmd
+    return shutil.which(cmd) is not None or (Path.home() / ".local" / "bin" / exe).exists()
 
 
 def install_to_path(
     bin_dir: Path | None = None,
     shell_rc: Path | None = None,
 ) -> tuple[list[str], bool]:
-    """Install ``kodi-tui`` and ``kodi-organize`` symlinks into ``~/.local/bin`` and add to zsh PATH."""
+    """Ensure ``kodi-tui`` and ``kodi-organize`` are callable from any terminal."""
+    src_dir = Path(sys.executable).parent
+    if os.name == "nt" and bin_dir is None:
+        # On Windows, add the active Scripts dir to User PATH via PowerShell (no admin needed).
+        found = [n for n in ("kodi-tui", "kodi-organize") if (src_dir / f"{n}.exe").exists()]
+        if not found:
+            return [], False
+        path_entries = [p.strip().lower() for p in os.environ.get("PATH", "").split(os.pathsep)]
+        if str(src_dir).lower() in path_entries:
+            return found, False
+        ps_cmd = (
+            f'$p = [Environment]::GetEnvironmentVariable("Path", "User"); '
+            f'if ($p -notlike "*{src_dir}*") {{ '
+            f'[Environment]::SetEnvironmentVariable("Path", ($p.TrimEnd(";") + ";{src_dir}"), "User") }}'
+        )
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], check=True, timeout=10)
+        return found, True
+
     target_dir = (bin_dir or (Path.home() / ".local" / "bin")).expanduser()
     target_dir.mkdir(parents=True, exist_ok=True)
-    src_dir = Path(sys.executable).parent
 
     linked: list[str] = []
     for name in ("kodi-tui", "kodi-organize"):
-        src = src_dir / name
-        dst = target_dir / name
+        exe = f"{name}.exe" if os.name == "nt" else name
+        src = src_dir / exe
+        dst = target_dir / exe
         if not src.exists():
             continue
         if dst.exists() or dst.is_symlink():
@@ -136,20 +176,24 @@ def install_to_path(
 
 def _qbit_command(kodi_root: Path) -> str:
     exe = _kodi_organize_executable()
+    exe_str = f'"{exe}"' if " " in str(exe) else str(exe)
     return (
-        f'{exe} --content-path "%F" --name "%N" --category "%L" '
+        f'{exe_str} --content-path "%F" --name "%N" --category "%L" '
         f'--save-path "%D" --root-path "%R" --kodi-root "{kodi_root}"'
     )
 
 
 def _copy_to_clipboard(text: str) -> bool:
-    if sys.platform != "darwin":
-        return False
     try:
-        subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=3)
-        return True
+        if sys.platform == "darwin":
+            subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=3)
+            return True
+        if os.name == "nt":
+            subprocess.run(["clip"], input=text.encode("utf-8"), check=True, timeout=3)
+            return True
     except (OSError, subprocess.SubprocessError):
-        return False
+        pass
+    return False
 
 
 def _format_bytes(num_bytes: int) -> str:
@@ -448,16 +492,19 @@ class SetupScreen(ModalScreen[str | None]):
         self.default_root = default_root
 
     def compose(self) -> ComposeResult:
+        is_win = os.name == "nt"
+        fs_name = "NTFS" if is_win else "APFS"
+        example = r"D:\Media" if is_win else "/Volumes/MediaDrive"
         panel = Vertical(id="panel")
-        panel.border_title = " ⚙ Setup External APFS Workspace "
+        panel.border_title = f" ⚙ Setup {fs_name} Workspace "
         with panel:
             yield Static(
-                "Enter your external APFS drive path (e.g. /Volumes/MediaDrive).\n"
+                f"Enter your media drive folder (e.g. {example}).\n"
                 "Creates Downloads/, Kodi/Movies/, Kodi/TV Shows/, writes config.toml,\n"
                 "and copies the qBittorrent hook command to your clipboard.",
                 id="subtitle",
             )
-            yield Input(value=self.default_root, id="setup_root", placeholder="/Volumes/MediaDrive")
+            yield Input(value=self.default_root, id="setup_root", placeholder=example)
             with Horizontal(id="setup_buttons"):
                 yield Button("Cancel", id="cancel")
                 yield Button("Create & Copy Command", id="create")
@@ -499,7 +546,7 @@ class MetricCard(Vertical):
 
 class KodiMediaTUI(App):
     TITLE = "Kodi Media Organizer"
-    SUB_TITLE = f"macOS APFS v{__version__}"
+    SUB_TITLE = f"{platform_label()} v{__version__}"
 
     CSS = """
     * {
@@ -516,18 +563,40 @@ class KodiMediaTUI(App):
         layout: vertical;
     }
 
-    /* Custom sleek top app bar */
+    /* Custom branded top bar with 3-row vector-inspired logo */
     #topbar {
-        height: 3;
+        height: 4;
         background: #0f172a;
         border-bottom: solid #1e293b;
-        padding: 1 2 0 2;
+        padding: 0 2;
         align-vertical: middle;
     }
 
-    #brand {
+    #logo_badge {
+        width: 7;
+        height: 3;
+        margin-right: 2;
+        content-align: center middle;
+    }
+
+    #brand_col {
         width: 1fr;
+        height: 3;
+        content-align: left middle;
+    }
+
+    #brand {
         color: #f8fafc;
+    }
+
+    #brand_sub {
+        color: #64748b;
+    }
+
+    #top_right {
+        width: auto;
+        height: 3;
+        align: right middle;
     }
 
     #top_status {
@@ -600,6 +669,7 @@ class KodiMediaTUI(App):
     }
 
     #info_box {
+        padding: 0 1;
         margin-bottom: 0;
     }
 
@@ -845,20 +915,24 @@ class KodiMediaTUI(App):
         }
 
     def compose(self) -> ComposeResult:
+        plat = platform_label()
         with Horizontal(id="topbar"):
-            yield Static(
-                f"[bold #38bdf8]◆[/] [bold #f8fafc]Kodi Media Organizer[/]  "
-                f"[#475569]│[/]  [#94a3b8]macOS APFS[/]  [#475569]v{__version__}[/]",
-                id="brand",
-            )
-            yield Label("[bold #34d399]● READY[/]", id="top_status")
-            yield Static(datetime.datetime.now().strftime("%H:%M:%S"), id="clock")
+            yield Static(BRAND_LOGO_MARKUP, id="logo_badge")
+            with Vertical(id="brand_col"):
+                yield Static(
+                    f"[bold #f8fafc]Kodi Media Organizer[/]  [#475569]│[/]  [#38bdf8]{plat}[/]  [#475569]v{__version__}[/]",
+                    id="brand",
+                )
+                yield Static("Zero-Space Hardlink Manager for qBittorrent → Kodi", id="brand_sub")
+            with Horizontal(id="top_right"):
+                yield Label("[bold #34d399]● READY[/]", id="top_status")
+                yield Static(datetime.datetime.now().strftime("%H:%M:%S"), id="clock")
 
         with Horizontal(id="metrics"):
             yield MetricCard("STORAGE VOLUME", "Checking…", "", card_id="card_drive")
             yield MetricCard("MOVIES", "0", "0 linked", card_id="card_movies")
             yield MetricCard("TV SHOWS", "0", "0 linked", card_id="card_tv")
-            yield MetricCard("SPACE SAVED", "0 B", "zero-copy APFS", card_id="card_saved")
+            yield MetricCard("SPACE SAVED", "0 B", "zero-copy links", card_id="card_saved")
 
         with Horizontal(id="workspace"):
             with Vertical(id="sidebar"):
@@ -902,8 +976,8 @@ class KodiMediaTUI(App):
         table.add_columns("Type", "File", "Size", "Status")
         table.cursor_type = "row"
 
-        self._append_log("[bold #38bdf8]Kodi Media Organizer[/] [#64748b]— macOS APFS Hardlink Manager[/]")
-        self._append_log("[#64748b]Press [bold #cbd5e1]1[/] to organize & clean, [bold #cbd5e1]4[/] to setup your SSD, or [bold #cbd5e1]8[/] for the Setup Guide.[/]")
+        self._append_log(f"[bold #38bdf8]Kodi Media Organizer[/] [#64748b]— {platform_label()} Hardlink Manager[/]")
+        self._append_log("[#64748b]Press [bold #cbd5e1]1[/] to organize & clean, [bold #cbd5e1]4[/] to setup your drive, or [bold #cbd5e1]8[/] for the Setup Guide.[/]")
         self._refresh_dashboard()
         self._load_hook_log()
         self._render_setup_guide()
@@ -931,20 +1005,20 @@ class KodiMediaTUI(App):
             card_drive.update_metric("[#fbbf24]● Unconfigured[/]", "Press 4 for Setup")
             card_movies.update_metric("—", "no library yet")
             card_tv.update_metric("—", "no library yet")
-            card_saved.update_metric("—", "zero-copy APFS")
-            summary.update("[#fbbf24]No config.toml yet[/]\nPress [bold #f8fafc]4[/] to pick SSD.")
+            card_saved.update_metric("—", "zero-copy links")
+            summary.update("[#fbbf24]No config.toml yet[/]\nPress [bold #f8fafc]4[/] to pick drive.")
             return
 
         missing = unmounted_volumes([kodi_root, downloads_dir or ""], info["volume"])
         if missing:
-            card_drive.update_metric("[bold #f87171]● Unmounted[/]", missing[0].name[:20])
+            card_drive.update_metric("[bold #f87171]● Unmounted[/]", (missing[0].name or str(missing[0]))[:20])
             if not self.busy:
                 self.query_one("#top_status", Label).update("[bold #f87171]▲ UNMOUNTED[/]")
         else:
             vol = volume_root(kodi_root)
             fstype = (volume_fstype(vol) or "mounted").upper() if vol else "LOCAL"
-            vol_label = (vol.name if vol else kodi_root.parent.name)[:20]
-            color = "#34d399" if fstype in ("APFS", "LOCAL", "MOUNTED") else "#fbbf24"
+            vol_label = (vol.name or str(vol) if vol else kodi_root.parent.name)[:20]
+            color = "#34d399" if fstype in ("APFS", "NTFS", "REFS", "LOCAL", "MOUNTED") else "#fbbf24"
             card_drive.update_metric(f"[bold {color}]● {fstype}[/]", vol_label)
             if not self.busy:
                 self.query_one("#top_status", Label).update("[bold #34d399]● READY[/]")
@@ -989,12 +1063,27 @@ class KodiMediaTUI(App):
     def _render_setup_guide(self) -> None:
         view = self.query_one("#guide_view", RichLog)
         view.clear()
+        is_win = os.name == "nt"
+        default_base = Path(r"D:\Media") if is_win else Path("/Volumes/MediaDrive")
+        fs_name = "NTFS" if is_win else "APFS"
+        qbit_menu = "Tools → Options → Downloads" if is_win else "Settings (⌘,) → Downloads"
+        install_cmd = (
+            "irm https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.ps1 | iex"
+            if is_win
+            else "curl -LsSf https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.sh | sh"
+        )
+        perm_note = (
+            "Note: Keep Downloads and Kodi on the same NTFS drive letter so hardlinks use 0 extra bytes."
+            if is_win
+            else "Note: Click Allow if macOS asks qBittorrent for Removable Volumes access."
+        )
+
         info = self._resolve_paths()
         kodi_root: Path | None = info["kodi_root"]
-        downloads_dir = info["downloads_dir"] or Path("/Volumes/MediaDrive/Downloads")
-        movies_dest = info["movies_dest"] or Path("/Volumes/MediaDrive/Kodi/Movies")
-        tv_dest = info["tv_dest"] or Path("/Volumes/MediaDrive/Kodi/TV Shows")
-        eff_kodi = kodi_root or Path("/Volumes/MediaDrive/Kodi")
+        downloads_dir = info["downloads_dir"] or (default_base / "Downloads")
+        movies_dest = info["movies_dest"] or (default_base / "Kodi" / "Movies")
+        tv_dest = info["tv_dest"] or (default_base / "Kodi" / "TV Shows")
+        eff_kodi = kodi_root or (default_base / "Kodi")
 
         ssd_ok = bool(kodi_root) and not unmounted_volumes([kodi_root], info["volume"])
         path_ok = _is_on_path("kodi-tui") and _is_on_path("kodi-organize")
@@ -1004,21 +1093,21 @@ class KodiMediaTUI(App):
         s2 = "[bold #34d399]✓ DONE[/]" if path_ok else "[bold #fbbf24]○ OPTIONAL[/]"
 
         lines = [
-            "[bold #38bdf8]Step 1 — Pick Your External APFS SSD[/]  " + s1,
-            "  [#cbd5e1]Click [bold #f8fafc]⚙ Pick SSD[/] above (or press [bold #38bdf8]4[/]) to create Downloads/ & Kodi/ on one APFS drive.[/]",
+            f"[bold #38bdf8]Step 1 — Pick Your {fs_name} Media Drive[/]  " + s1,
+            f"  [#cbd5e1]Click [bold #f8fafc]⚙ Pick SSD[/] above (or press [bold #38bdf8]4[/]) to create Downloads/ & Kodi/ on one {fs_name} drive.[/]",
             f"  [#64748b]Current Kodi root:[/] [#e2e8f0]{rich_escape(str(kodi_root or 'Not configured yet'))}[/]",
             "",
             "[bold #38bdf8]Step 2 — Add 'kodi-tui' to Your Terminal PATH[/]  " + s2,
-            "  [#cbd5e1]Click [bold #f8fafc]⇣ Add to PATH[/] above so you can launch [bold #f8fafc]kodi-tui[/] from any Terminal window.[/]",
-            "  [#64748b]Or run once:[/] [#94a3b8]curl -LsSf https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.sh | sh[/]",
+            "  [#cbd5e1]Click [bold #f8fafc]⇣ Add to PATH[/] above so you can launch [bold #f8fafc]kodi-tui[/] from any terminal.[/]",
+            f"  [#64748b]One-line install:[/] [#94a3b8]{rich_escape(install_cmd)}[/]",
             "",
             "[bold #38bdf8]Step 3 — Connect qBittorrent (Zero-Intervention Auto-Hook)[/]",
-            "  [#cbd5e1]1. Open [bold #f8fafc]qBittorrent → Settings (⌘,) → Downloads[/][/]",
+            f"  [#cbd5e1]1. Open [bold #f8fafc]qBittorrent → {qbit_menu}[/][/]",
             f"  [#cbd5e1]2. Set [bold #f8fafc]Default Save Path[/] to:[/] [#38bdf8]{rich_escape(str(downloads_dir))}[/]",
             "  [#cbd5e1]3. Tick [bold #f8fafc]Run external program → Run on torrent finished[/][/]",
             "  [#cbd5e1]4. Click [bold #f8fafc]⎘ Copy qBit Cmd[/] (or press [bold #38bdf8]7[/]) and paste this exact command:[/]",
             f"  [bold #34d399]{rich_escape(cmd)}[/]",
-            "  [#64748b]Note: Click [bold #cbd5e1]Allow[/] if macOS asks qBittorrent for Removable Volumes access.[/]",
+            f"  [#64748b]{rich_escape(perm_note)}[/]",
             "",
             "[bold #38bdf8]Step 4 — Add Video Sources in Kodi[/]",
             f"  [#cbd5e1]• Movies:   [/][#e2e8f0]{rich_escape(str(movies_dest))}[/]  [#64748b](Set content → Movies)[/]",

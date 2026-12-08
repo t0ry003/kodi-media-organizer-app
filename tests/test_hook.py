@@ -2,6 +2,7 @@ import errno
 import os
 from pathlib import Path
 
+import pytest
 from conftest import assert_hardlinked
 
 from kodi_media_organizer import cli, linker
@@ -200,6 +201,7 @@ def test_unmounted_volume_exits_cleanly(drive):
     assert "is not mounted" in drive.log.read_text()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS /Volumes auto-detection")
 def test_unmounted_volume_autodetected_from_kodi_root(drive):
     src = drive.make("Heat.1995.1080p.mkv")
     args = drive.args(src)
@@ -233,7 +235,7 @@ def test_missing_kodi_root_is_usage_error(drive):
 def test_config_file_supplies_kodi_root(drive, tmp_path):
     src = drive.make("Heat.1995.1080p.mkv")
     config = tmp_path / "config.toml"
-    config.write_text(f'kodi_root = "{drive.kodi}"\nfetch_metadata = false\n')
+    config.write_text(f'kodi_root = "{drive.kodi.as_posix()}"\nfetch_metadata = false\n')
     args = drive.args(src)
     i = args.index("--kodi-root")
     del args[i:i + 2]
@@ -248,6 +250,7 @@ def test_rotating_log_file_is_written(drive):
     assert "kodi-organize" in text and "Hardlinked:" in text and "Finished:" in text
 
 
+@pytest.mark.skipif(os.name == "nt", reason="macOS /Volumes detection")
 def test_volume_root_detection(monkeypatch):
     from kodi_media_organizer import platform_mac as pm
 

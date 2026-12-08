@@ -10,7 +10,7 @@ Keep seeding forever in qBittorrent while Kodi sees a spotless, scraper-ready li
 
 <p>
   <a href="https://github.com/t0ry003/kodi-media-organizer-app/tags"><img src="https://img.shields.io/badge/macOS-APFS%20Hardlinks-0284c7?style=flat-square&labelColor=0f172a&logo=apple&logoColor=38bdf8" alt="macOS APFS" /></a>
-  <a href="windows/README.md"><img src="https://img.shields.io/badge/Windows-TUI%20%2B%20EXE-0284c7?style=flat-square&labelColor=0f172a&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzM4YmRmOCI%2BPHBhdGggZD0iTTAgMy40NDlMOS43NSAyLjF2OS40NTFIMG0xMC45NDktOS42MDJMMjQgMHYxMS40SDEwLjk0OU0wIDEyLjZoOS43NXY5LjQ1MUwwIDIwLjY5OU0xMC45NDkgMTIuNkgyNFYyNGwtMTIuOS0xLjgwMSIvPjwvc3ZnPg%3D%3D" alt="Windows" /></a>
+  <a href="windows/README.md"><img src="https://img.shields.io/badge/Windows-NTFS%20Hardlinks-0284c7?style=flat-square&labelColor=0f172a&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzM4YmRmOCI%2BPHBhdGggZD0iTTAgMy40NDlMOS43NSAyLjF2OS40NTFIMG0xMC45NDktOS42MDJMMjQgMHYxMS40SDEwLjk0OU0wIDEyLjZoOS43NXY5LjQ1MUwwIDIwLjY5OU0xMC45NDkgMTIuNkgyNFYyNGwtMTIuOS0xLjgwMSIvPjwvc3ZnPg%3D%3D" alt="Windows NTFS" /></a>
   <img src="https://img.shields.io/badge/Python-3.15%2B-059669?style=flat-square&labelColor=0f172a&logo=python&logoColor=34d399" alt="Python 3.15+" />
   <img src="https://img.shields.io/badge/Managed%20by-uv-7c3aed?style=flat-square&labelColor=0f172a&logo=uv&logoColor=c084fc" alt="uv" />
   <img src="https://img.shields.io/badge/UI-Textual%20TUI-1e293b?style=flat-square&labelColor=0f172a&logo=gnubash&logoColor=38bdf8" alt="Textual TUI" />
@@ -20,10 +20,10 @@ Keep seeding forever in qBittorrent while Kodi sees a spotless, scraper-ready li
 <p>
   <a href="#-preview">Preview</a> •
   <a href="#-why-kodi-media-organizer">Features</a> •
-  <a href="#-quick-start-macos">Quick Start</a> •
+  <a href="#-quick-start-macos--windows">Quick Start</a> •
   <a href="#-qbittorrent-auto-hook">qBittorrent Hook</a> •
   <a href="#-cli-reference">CLI</a> •
-  <a href="windows/README.md">Windows Edition</a>
+  <a href="windows/README.md">Windows Guide</a>
 </p>
 
 </div>
@@ -79,18 +79,24 @@ Downloading torrents directly into Kodi breaks scrapers with messy release names
 
 ---
 
-## 🚀 Quick Start (macOS)
+## 🚀 Quick Start (macOS & Windows)
 
 > [!IMPORTANT]
-> Keep `Downloads/` and `Kodi/` on the **same APFS volume** so hardlinks work with zero duplicated space. *(exFAT does not support hardlinks and will fall back to symlinks.)*
+> Keep `Downloads/` and `Kodi/` on the **same APFS (macOS) or NTFS (Windows) drive** so hardlinks work with zero duplicated space. *(exFAT does not support hardlinks and falls back to symlinks.)*
 
 ### 1. One-Line Install (puts `kodi-tui` & `kodi-organize` on your `PATH`)
 
+**macOS (Terminal / zsh):**
 ```bash
 curl -LsSf https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.sh | sh
 ```
 
-*(Already have `uv`? Run `uv tool install --python 3.15 git+https://github.com/t0ry003/kodi-media-organizer-app.git` directly.)*
+**Windows (PowerShell / Windows Terminal):**
+```powershell
+irm https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.ps1 | iex
+```
+
+*(Already have `uv`? Run `uv tool install --python 3.15 git+https://github.com/t0ry003/kodi-media-organizer-app.git` on either OS.)*
 
 <details>
 <summary>Or install from a local git clone (for development)</summary>
@@ -98,7 +104,8 @@ curl -LsSf https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/ma
 ```bash
 git clone https://github.com/t0ry003/kodi-media-organizer-app.git ~/Repositories/kodi-media-organizer-app
 cd ~/Repositories/kodi-media-organizer-app
-./install.sh
+./install.sh     # macOS
+# .\install.ps1  # Windows PowerShell
 ```
 
 </details>
@@ -109,22 +116,28 @@ cd ~/Repositories/kodi-media-organizer-app
 kodi-tui
 ```
 
-On first launch, `kodi-tui` automatically opens its built-in **Setup Guide** tab (`8`) with live checkmarks, a 1-click **`⚙ Pick SSD`** button, **`⇣ Add to PATH`**, and **`⎘ Copy qBit Cmd`** (which copies the exact personalized qBittorrent hook command straight to your clipboard).
+Works identically on **macOS and Windows**! On first launch, `kodi-tui` opens its built-in **Setup Guide** tab (`8`) with live checkmarks, a 1-click **`⚙ Pick SSD`** button, **`⇣ Add to PATH`**, and **`⎘ Copy qBit Cmd`** (copies your exact personalized qBittorrent hook command straight to clipboard).
 
-Press **`5` (Run Doctor)** anytime to verify your drive mount, APFS filesystem, same-volume inode check, and permissions.
+Press **`5` (Run Doctor)** anytime to verify your drive mount, APFS/NTFS filesystem, same-volume inode check, and permissions.
 
 ---
 
 ## ⚙️ qBittorrent Auto-Hook
 
-Open **qBittorrent → Settings (`⌘,`) → Downloads**:
+Open **qBittorrent → Settings (`⌘,`) → Downloads** *(macOS)* or **Tools → Options → Downloads** *(Windows)*:
 
-1. Set **Default Save Path** to `/Volumes/MediaDrive/Downloads`
+1. Set **Default Save Path** to `/Volumes/MediaDrive/Downloads` *(macOS)* or `D:\Media\Downloads` *(Windows)*
 2. Enable **Run external program → Run on torrent finished**
-3. Paste this command *(replace `/Users/YOU` and `MediaDrive` — or press **`7`** in `kodi-tui` to copy yours automatically)*:
+3. Paste the command below *(or press **`7`** inside `kodi-tui` to copy yours automatically)*:
 
+**macOS:**
 ```text
 /Users/YOU/.local/bin/kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
+```
+
+**Windows:**
+```text
+C:\Users\YOU\.local\bin\kodi-organize.exe --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "D:\Media\Kodi"
 ```
 
 <details>
@@ -219,10 +232,12 @@ tail -f ~/Library/Logs/kodi-media-organizer.log
 
 ## 🪟 Windows Edition & Releases
 
+Both macOS and Windows now share the same unified Dark Slate TUI (`kodi-tui`) and hook (`kodi-organize`), using the custom app icon (`assets/icon.svg` / `assets/icon.ico`). See [`windows/README.md`](windows/README.md) for Windows PowerShell setup and optional standalone `.exe` builds (`windows\build.bat`).
+
 | Release Tag | Platform | Location |
 |---|---|---|
-| [`v2.0.0-mac`](https://github.com/t0ry003/kodi-media-organizer-app/releases/tag/v2.0.0-mac) | **macOS** (APFS hook + Dark Slate TUI, Python 3.15+ / `uv`) | `src/kodi_media_organizer/` |
-| [`v1.0.0-win`](https://github.com/t0ry003/kodi-media-organizer-app/releases/tag/v1.0.0-win) | **Windows** (Original TUI + PyInstaller `QbitMediaHook.exe`) | [`windows/`](windows/README.md) |
+| [`v2.0.0-mac`](https://github.com/t0ry003/kodi-media-organizer-app/releases/tag/v2.0.0-mac) | **macOS & Windows** (Unified APFS/NTFS hook + Dark Slate TUI, Python 3.15+ / `uv`) | `src/kodi_media_organizer/` |
+| [`v1.0.0-win`](https://github.com/t0ry003/kodi-media-organizer-app/releases/tag/v1.0.0-win) | **Windows Legacy** (Original v1 TUI + `QbitMediaHook.exe`) | [`windows/`](windows/README.md) |
 
 ---
 

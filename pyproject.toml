@@ -1,7 +1,7 @@
 [project]
 name = "kodi-media-organizer"
 version = "2.0.0"
-description = "qBittorrent post-download hook that hardlinks finished torrents into a Kodi-friendly library (macOS port)."
+description = "Cross-platform (macOS APFS & Windows NTFS) qBittorrent post-download hardlink organizer and Dark Slate TUI for Kodi."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.15"
@@ -11,6 +11,7 @@ dependencies = [
 ]
 classifiers = [
     "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Video",
 ]

@@ -55,7 +55,7 @@ class Drive:
         if not self.kodi.exists():
             return []
         return sorted(
-            str(p.relative_to(self.kodi))
+            p.relative_to(self.kodi).as_posix()
             for p in self.kodi.rglob("*")
             if (p.is_file() or p.is_symlink()) and not p.name.startswith(".organizer_links_")
         )

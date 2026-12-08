@@ -172,8 +172,10 @@ def _run_doctor(
         vol = Path(volume) if volume else volume_root(kodi_root)
         if vol:
             fstype = volume_fstype(vol)
-            if fstype and fstype != "apfs":
-                print(f"[WARN] Volume {vol} is formatted as '{fstype}' (APFS recommended for zero-space hardlinks)")
+            good_fs = ("ntfs", "refs") if os.name == "nt" else ("apfs", "ext4", "btrfs", "xfs", "zfs")
+            if fstype and fstype not in good_fs:
+                rec = "NTFS" if os.name == "nt" else "APFS"
+                print(f"[WARN] Volume {vol} is formatted as '{fstype}' ({rec} recommended for zero-space hardlinks)")
             else:
                 print(f"[OK]   Volume mounted: {vol} ({fstype or 'mounted'})")
 
@@ -202,11 +204,13 @@ def _run_doctor(
             print(f"[FAIL] Cannot write to {kodi_root}: {exc}")
             ok = False
 
-    venv_bin = Path(sys.executable).parent / "kodi-organize"
+    exe_name = "kodi-organize.exe" if os.name == "nt" else "kodi-organize"
+    venv_bin = Path(sys.executable).parent / exe_name
     exe = venv_bin if venv_bin.exists() else Path(sys.argv[0]).resolve()
+    exe_str = f'"{exe}"' if " " in str(exe) else str(exe)
     print("\nqBittorrent command (Settings -> Downloads -> Run on torrent finished):")
     print(
-        f'  {exe} --content-path "%F" --name "%N" --category "%L" '
+        f'  {exe_str} --content-path "%F" --name "%N" --category "%L" '
         f'--save-path "%D" --root-path "%R" --kodi-root "{kodi_root}"'
     )
     return EXIT_OK if ok else EXIT_ERROR

@@ -1,13 +1,18 @@
 @echo off
 setlocal
-cd /d %~dp0
+cd /d %~dp0..
 
-if exist "dist\KodiMediaOrganizer.exe" (
-  dist\KodiMediaOrganizer.exe
-) else if exist ".venv\Scripts\python.exe" (
-  .venv\Scripts\python.exe media_manager_app.py
+if exist "windows\dist\KodiMediaOrganizer.exe" (
+  windows\dist\KodiMediaOrganizer.exe %*
+) else if exist ".venv\Scripts\kodi-tui.exe" (
+  .venv\Scripts\kodi-tui.exe %*
 ) else (
-  py -3 media_manager_app.py
+  where kodi-tui >nul 2>&1
+  if not errorlevel 1 (
+    kodi-tui %*
+  ) else (
+    uv run kodi-tui %*
+  )
 )
 
 endlocal

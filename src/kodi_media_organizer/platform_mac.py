@@ -1,9 +1,8 @@
-"""macOS specifics: external-volume mount checks, rotating log file, single-run lock."""
+"""Cross-platform OS helpers (macOS APFS & Windows NTFS): mounts, rotating logs, run lock, priority."""
 
 from __future__ import annotations
 
 import base64
-import fcntl
 import json
 import logging
 import logging.handlers
@@ -17,27 +16,64 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+if os.name != "nt":
+    import fcntl
+else:
+    fcntl = None  # type: ignore[assignment]
+
 log = logging.getLogger("kodi_media_organizer")
 
-DEFAULT_LOG_FILE = Path("~/Library/Logs/kodi-media-organizer.log")
-DEFAULT_LOCK_FILE = Path("~/Library/Caches/kodi-media-organizer/hook.lock")
-DEFAULT_CONFIG_FILE = Path("~/.config/kodi-media-organizer/config.toml")
+
+def _default_paths() -> tuple[Path, Path, Path]:
+    if os.name == "nt":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        roaming_app = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        return (
+            local_app / "kodi-media-organizer" / "logs" / "kodi-media-organizer.log",
+            local_app / "kodi-media-organizer" / "hook.lock",
+            roaming_app / "kodi-media-organizer" / "config.toml",
+        )
+    if sys.platform == "darwin":
+        return (
+            Path("~/Library/Logs/kodi-media-organizer.log"),
+            Path("~/Library/Caches/kodi-media-organizer/hook.lock"),
+            Path("~/.config/kodi-media-organizer/config.toml"),
+        )
+    return (
+        Path("~/.local/state/kodi-media-organizer/kodi-media-organizer.log"),
+        Path("~/.cache/kodi-media-organizer/hook.lock"),
+        Path("~/.config/kodi-media-organizer/config.toml"),
+    )
+
+
+DEFAULT_LOG_FILE, DEFAULT_LOCK_FILE, DEFAULT_CONFIG_FILE = _default_paths()
+
+
+def platform_label() -> str:
+    if sys.platform == "darwin":
+        return "macOS APFS"
+    if os.name == "nt":
+        return "Windows NTFS"
+    return "Linux"
 
 
 def volume_root(path: os.PathLike | str) -> Path | None:
-    """``/Volumes/MediaDrive/Kodi/Movies`` -> ``/Volumes/MediaDrive``; ``None`` if not on /Volumes."""
-    parts = Path(os.path.abspath(path)).parts
+    """Return the external volume root: ``/Volumes/<Drive>`` on macOS, ``D:\\`` on Windows."""
+    raw = str(path)
+    if os.name == "nt":
+        drive, _ = os.path.splitdrive(os.path.abspath(raw))
+        return Path(drive + "\\") if drive else None
+    parts = Path(os.path.abspath(raw)).parts
     if len(parts) >= 3 and parts[0] == "/" and parts[1] == "Volumes":
         return Path("/", "Volumes", parts[2])
     return None
 
 
 def unmounted_volumes(paths: list[os.PathLike | str], explicit: os.PathLike | str | None = None) -> list[Path]:
-    """Return the volumes (explicit + any ``/Volumes/<X>`` prefix of ``paths``) that are not mounted.
+    """Return any required volumes that are currently not mounted / not connected.
 
-    ``os.path.ismount`` is used rather than ``exists`` because macOS can leave a
-    stale empty ``/Volumes/<X>`` directory behind after an unclean eject, and
-    writing into it would quietly fill the internal disk.
+    On macOS, ``os.path.ismount`` catches stale empty ``/Volumes/<X>`` folders left after
+    an unclean eject. On Windows, ``os.path.exists`` checks that the drive letter is online.
     """
     volumes: list[Path] = []
     if explicit:
@@ -45,6 +81,8 @@ def unmounted_volumes(paths: list[os.PathLike | str], explicit: os.PathLike | st
     for p in paths:
         if p and (v := volume_root(p)) and v not in volumes:
             volumes.append(v)
+    if os.name == "nt":
+        return [v for v in volumes if not os.path.exists(v)]
     return [v for v in volumes if not os.path.ismount(v)]
 
 
@@ -81,41 +119,77 @@ def setup_logging(log_file: Path | None, *, verbose: bool = False, quiet: bool =
 def run_lock(lock_file: Path, timeout: float = 1800, poll: float = 2.0) -> Iterator[bool]:
     """Serialize concurrent hook runs (qBittorrent may finish several torrents at once).
 
-    Uses ``fcntl.flock`` so the lock is released by the kernel when the
-    process dies, which means a crash never leaves a stale lock behind.
-    Yields ``False`` if the lock could not be acquired within ``timeout``.
+    Uses ``fcntl.flock`` on POSIX and atomic exclusive lock files with stale expiry on Windows.
     """
     lock_file = lock_file.expanduser()
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_file, os.O_RDWR | os.O_CREAT, 0o644)
+
+    if fcntl is not None:
+        fd = os.open(lock_file, os.O_RDWR | os.O_CREAT, 0o644)
+        acquired = False
+        try:
+            deadline = time.monotonic() + timeout
+            announced = False
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        break
+                    if not announced:
+                        log.info("Another organizer run is active; waiting for it to finish.")
+                        announced = True
+                    time.sleep(poll)
+            if acquired:
+                os.ftruncate(fd, 0)
+                os.write(fd, str(os.getpid()).encode())
+            yield acquired
+        finally:
+            if acquired:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        return
+
+    # Windows exclusive-create lock with abandoned-lock recovery
+    deadline = time.monotonic() + timeout
+    announced = False
     acquired = False
     try:
-        deadline = time.monotonic() + timeout
-        announced = False
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if lock_file.exists() and (time.time() - lock_file.stat().st_mtime > timeout):
+                    lock_file.unlink(missing_ok=True)
+                fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, str(os.getpid()).encode("ascii"))
+                os.close(fd)
                 acquired = True
                 break
-            except BlockingIOError:
+            except FileExistsError:
                 if time.monotonic() >= deadline:
                     break
                 if not announced:
                     log.info("Another organizer run is active; waiting for it to finish.")
                     announced = True
                 time.sleep(poll)
-        if acquired:
-            os.ftruncate(fd, 0)
-            os.write(fd, str(os.getpid()).encode())
         yield acquired
     finally:
         if acquired:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
+            lock_file.unlink(missing_ok=True)
 
 
 def lower_priority() -> None:
-    """Background-friendly niceness so Kodi playback is never starved (Windows did BELOW_NORMAL)."""
+    """Background-friendly priority so Kodi playback is never starved."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            proc = ctypes.windll.kernel32.GetCurrentProcess()
+            ctypes.windll.kernel32.SetPriorityClass(proc, 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+        except Exception:
+            pass
+        return
     try:
         os.nice(10)
     except OSError:
@@ -134,7 +208,7 @@ def _has_incomplete_qbit_files(path: Path) -> bool:
 
 
 def wait_for_settle(content_path: Path, timeout: float = 5.0, poll: float = 0.25) -> bool:
-    """Wait briefly for qBittorrent to finish renaming ``.!qB`` files or flushing to APFS.
+    """Wait briefly for qBittorrent to finish renaming ``.!qB`` files or flushing to disk.
 
     Returns immediately (0 ms) when the path already exists and has no ``.!qB`` files.
     """
@@ -154,7 +228,21 @@ def wait_for_settle(content_path: Path, timeout: float = 5.0, poll: float = 0.25
 
 
 def volume_fstype(volume: Path) -> str | None:
-    """Return the filesystem type (e.g. ``apfs``, ``exfat``) of a mounted volume on macOS."""
+    """Return the filesystem type (e.g. ``apfs``, ``ntfs``, ``exfat``) of a mounted volume."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            root_str = str(volume)
+            if not root_str.endswith("\\"):
+                root_str += "\\"
+            fs_buf = ctypes.create_unicode_buffer(261)
+            ok = ctypes.windll.kernel32.GetVolumeInformationW(
+                root_str, None, 0, None, None, None, fs_buf, len(fs_buf)
+            )
+            return fs_buf.value.strip().lower() if ok and fs_buf.value else None
+        except Exception:
+            return None
     try:
         out = subprocess.run(["mount"], capture_output=True, text=True, check=False, timeout=5).stdout
     except OSError:
@@ -169,7 +257,7 @@ def volume_fstype(volume: Path) -> str | None:
 
 
 def notify_macos(title: str, message: str) -> None:
-    """Post a non-blocking macOS notification banner (best-effort, never raises)."""
+    """Post a non-blocking desktop notification banner (macOS native; silent no-op elsewhere)."""
     if sys.platform != "darwin":
         return
     esc_title = title.replace("\\", "\\\\").replace('"', '\\"')
@@ -183,6 +271,9 @@ def notify_macos(title: str, message: str) -> None:
         )
     except OSError:
         pass
+
+
+notify_desktop = notify_macos
 
 
 def trigger_kodi_rpc(

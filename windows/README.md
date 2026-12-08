@@ -1,183 +1,60 @@
-# Kodi Media Organizer
+<div align="center">
 
-![Windows](https://img.shields.io/badge/Windows-optimized-0078D4?style=flat-square&labelColor=0f172a&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzM4YmRmOCI%2BPHBhdGggZD0iTTAgMy40NDlMOS43NSAyLjF2OS40NTFIMG0xMC45NDktOS42MDJMMjQgMHYxMS40SDEwLjk0OU0wIDEyLjZoOS43NXY5LjQ1MUwwIDIwLjY5OU0xMC45NDkgMTIuNkgyNFYyNGwtMTIuOS0xLjgwMSIvPjwvc3ZnPg%3D%3D)
-![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
-![Build](https://img.shields.io/badge/Build-PyInstaller-222222)
-![TUI](https://img.shields.io/badge/UI-Textual-2E8B57)
-![Repo](https://img.shields.io/badge/Repo-GitHub-181717?logo=github&logoColor=white)
+<img src="../assets/icon.svg" alt="Kodi Media Organizer Icon" width="112" height="112" />
 
-A Windows-first organizer for Kodi media libraries.
+# Kodi Media Organizer — Windows Guide
 
-This app watches your download layout and builds a clean Kodi library structure using hard links.
+![Windows](https://img.shields.io/badge/Windows-NTFS%20Hardlinks-0284c7?style=flat-square&labelColor=0f172a&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzM4YmRmOCI%2BPHBhdGggZD0iTTAgMy40NDlMOS43NSAyLjF2OS40NTFIMG0xMC45NDktOS42MDJMMjQgMHYxMS40SDEwLjk0OU0wIDEyLjZoOS43NXY5LjQ1MUwwIDIwLjY5OU0xMC45NDkgMTIuNkgyNFYyNGwtMTIuOS0xLjgwMSIvPjwvc3ZnPg%3D%3D)
+![Python](https://img.shields.io/badge/Python-3.15%2B-059669?style=flat-square&labelColor=0f172a&logo=python&logoColor=34d399)
+![uv](https://img.shields.io/badge/Managed%20by-uv-7c3aed?style=flat-square&labelColor=0f172a&logo=uv&logoColor=c084fc)
 
-<p align="center">
-  <img src="app.ico" alt="Kodi Media Organizer icon" width="128" height="128" />
-</p>
+Windows uses the **exact same unified Dark Slate TUI (`kodi-tui`) and auto-hook (`kodi-organize`)** as macOS, with native NTFS hardlinks, Win32 drive/filesystem detection, `BELOW_NORMAL` process priority, and clipboard copy (`clip`).
 
-It uses a root-layout like this:
+</div>
 
-- `Movies/` for movie downloads
-- `TVShows/` for TV downloads
-- `KodiLibrary/Movies/` and `KodiLibrary/TVShows/` as Kodi-friendly destinations
+---
 
-It ships as a polished terminal UI with buttons and live logs, plus a qBittorrent hook for automatic runs after downloads finish.
+## One-Line PowerShell Install (Recommended)
 
-## Features
-
-- Windows-first and executable-friendly
-- Beautiful TUI with buttons, hotkeys, and live logs
-- Organize movies into `KodiLibrary/Movies`
-- Organize TV shows into `KodiLibrary/TVShows`
-- Clean orphaned Kodi links after source files are deleted
-- Rebuild mappings when needed
-- qBittorrent completion hook support
-- Windows executable builds with a custom icon
-- Works from any current working directory by auto-detecting the media root
-
-## Tags
-
-<p>
-  <img src="https://img.shields.io/badge/tag-kodi%20organizer-4C8BF5" />
-  <img src="https://img.shields.io/badge/tag-hard%20links-8E44AD" />
-  <img src="https://img.shields.io/badge/tag-qBittorrent-2F8F2F" />
-  <img src="https://img.shields.io/badge/tag-windows-0078D4" />
-  <img src="https://img.shields.io/badge/tag-terminal%20ui-555555" />
-</p>
-
-## One-Step Setup
-
-Use the built-in setup flow to create the whole workspace from scratch:
-
-- `Movies/`
-- `TVShows/`
-- `KodiLibrary/Movies/`
-- `KodiLibrary/TVShows/`
-- `qBittorrent/Movies/`
-- `qBittorrent/TVShows/`
-- `qBittorrent/Incomplete/`
-
-### In the TUI
-
-Click `Setup Workspace` and choose the media root.
-
-### In the CLI
+Open **PowerShell** or **Windows Terminal** and run:
 
 ```powershell
-KodiMediaOrganizer.exe --setup --root D:\SHARE
+irm https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.ps1 | iex
 ```
 
-That creates the full folder structure and saves the workspace config so the app can auto-detect it later.
+Then launch the TUI from any terminal:
 
-If you want qBittorrent to use the new download folders, point its movie and TV category save paths at:
+```powershell
+kodi-tui
+```
 
-- `qBittorrent\Movies`
-- `qBittorrent\TVShows`
+On first launch, `kodi-tui` opens the built-in **Setup Guide** tab (`8`) where you can:
+1. Click **`⚙ Pick SSD`** (`4`) and enter your NTFS drive folder (e.g. `D:\Media`)
+2. Click **`⎘ Copy qBit Cmd`** (`7`) to copy your exact Windows qBittorrent hook command to the clipboard
+3. Paste it into **qBittorrent → Tools → Options → Downloads → Run external program on torrent finished**
 
-## Folder Layout
+---
 
-The app expects this structure relative to the detected media root:
+## qBittorrent External Program Command (Windows)
 
 ```text
-<media-root>/
-  Movies/
-  TVShows/
-  KodiLibrary/
-    Movies/
-    TVShows/
+C:\Users\YOU\.local\bin\kodi-organize.exe --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "D:\Media\Kodi"
 ```
 
-By default, the app auto-detects the media root by looking for `Movies` and `TVShows` folders near the app location or executable. You can also set `KODI_MEDIA_ROOT` explicitly if needed.
+---
 
-## Running the TUI
+## Standalone `.exe` Build (Optional)
 
-### From source
-
-```powershell
-py -3 media_manager_app.py
-```
-
-### From the built executable
+If you prefer standalone PyInstaller executables with the custom app icon (`assets\icon.ico`):
 
 ```powershell
-.\dist\KodiMediaOrganizer.exe
-```
-
-## CLI mode
-
-The executable and source app both support command-line flags.
-
-Run everything:
-
-```powershell
-KodiMediaOrganizer.exe --run-all
-```
-
-Cleanup only:
-
-```powershell
-KodiMediaOrganizer.exe --cleanup-only
-```
-
-Rebuild mappings:
-
-```powershell
-KodiMediaOrganizer.exe --rebuild-mappings
-```
-
-Dry-run cleanup:
-
-```powershell
-KodiMediaOrganizer.exe --cleanup-only --dry-run
-```
-
-## qBittorrent integration
-
-Use the hook executable after torrent completion:
-
-```powershell
-QbitMediaHook.exe --path "%F" --name "%N" --category "%L" --always-clean
-```
-
-Recommended qBittorrent setup:
-
-- Go to `Tools` -> `Options` -> `Downloads`
-- Enable `Run external program on torrent completion`
-- Paste the command above
-
-The hook auto-detects whether the completed torrent belongs to `Movies` or `TVShows`, runs the correct organizer, and then performs cleanup.
-
-## Build
-
-The included `build.bat` will:
-
-- Create a `.venv` if missing
-- Install dependencies from `requirements.txt`
-- Build both executables with PyInstaller
-- Apply the custom app icon
-
-Run:
-
-```powershell
-build.bat
+windows\build.bat
 ```
 
 Outputs:
+- `windows\dist\KodiMediaOrganizer.exe` (the unified Dark Slate TUI)
+- `windows\dist\QbitMediaHook.exe` (the qBittorrent completion hook)
 
-- `dist\KodiMediaOrganizer.exe`
-- `dist\QbitMediaHook.exe`
+You can also double-click `windows\run_tui.bat` to launch the TUI directly.
 
-## Customization
-
-If your media folders live somewhere else, set:
-
-```powershell
-set KODI_MEDIA_ROOT=D:\SHARE
-```
-
-Then run the app or executable again.
-
-## Notes
-
-- The app uses hard links, so the source and destination must be on the same drive.
-- The icon used by the executables is `app.ico`.
-- Mapping files are stored inside the `KodiLibrary` folders to support orphan cleanup.
+> The legacy v1.0.0 Windows scripts (`organize_movies.py`, `organize_tv.py`, `media_manager_app.py`, etc.) are kept intact in this folder for reference.

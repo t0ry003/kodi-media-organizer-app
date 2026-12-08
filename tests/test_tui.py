@@ -1,5 +1,7 @@
 import asyncio
+import os
 
+import pytest
 from conftest import assert_hardlinked
 
 from kodi_media_organizer.organizer import OrganizerConfig
@@ -82,9 +84,10 @@ def test_tui_layout_has_no_sidebar_overflow_at_120x34(drive, tmp_path):
             await pilot.pause()
             sb = app.query_one("#sidebar")
             assert sb.virtual_size.height <= sb.region.height
-            for sel in ("#topbar", "#metrics", "#actions_box", "#info_box", "#main_pane", "#log"):
+            for sel in ("#topbar", "#logo_badge", "#metrics", "#actions_box", "#info_box", "#main_pane", "#log"):
                 r = app.query_one(sel).region
                 assert r.width > 0 and r.height > 0, f"{sel} collapsed"
+            assert app.query_one("#logo_badge").region.height == 3
 
     asyncio.run(run())
 
@@ -101,6 +104,7 @@ def test_unconfigured_tui_opens_setup_guide_tab(tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink + .zshrc PATH installer")
 def test_install_to_path_creates_symlinks_and_updates_zshrc(tmp_path, monkeypatch):
     bin_dir = tmp_path / "local_bin"
     zshrc = tmp_path / ".zshrc"

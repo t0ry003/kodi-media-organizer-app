@@ -1,42 +1,40 @@
 @echo off
 setlocal
-cd /d %~dp0
+cd /d %~dp0..
 
 echo ================================================
-echo Kodi Media Organizer - Build
+echo Kodi Media Organizer - Windows Build (v2.0.0)
 echo ================================================
 
-if not exist ".venv\Scripts\python.exe" (
-  echo [1/5] Creating virtual environment...
-  py -3 -m venv .venv
-  if errorlevel 1 goto :fail
-) else (
-  echo [1/5] Virtual environment already exists.
-)
-
-echo [2/5] Upgrading pip...
-call .venv\Scripts\python.exe -m pip install --upgrade pip
+echo [1/4] Syncing uv environment (Python 3.15+)...
+uv sync
 if errorlevel 1 goto :fail
 
-echo [3/5] Installing requirements...
-call .venv\Scripts\python.exe -m pip install -r requirements.txt
+echo [2/4] Installing PyInstaller in venv...
+uv pip install pyinstaller>=6.10.0
 if errorlevel 1 goto :fail
 
-echo [4/6] Building TUI executable with PyInstaller...
-if exist build rmdir /s /q build
-if exist dist rmdir /s /q dist
-if exist "KodiMediaOrganizer.spec" del /q "KodiMediaOrganizer.spec"
+if exist windows\build rmdir /s /q windows\build
+if exist windows\dist rmdir /s /q windows\dist
 
-call .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --icon "app.ico" --name "KodiMediaOrganizer" media_manager_app.py
+echo [3/4] Building KodiMediaOrganizer.exe (Dark Slate TUI)...
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile ^
+  --icon "assets\icon.ico" ^
+  --distpath "windows\dist" --workpath "windows\build" --specpath "windows\build" ^
+  --name "KodiMediaOrganizer" windows\launch_tui.py
 if errorlevel 1 goto :fail
 
-echo [5/6] Building qBittorrent hook executable...
-call .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --icon "app.ico" --name "QbitMediaHook" qbit_postprocess.py
+echo [4/4] Building QbitMediaHook.exe (qBittorrent Hook)...
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile ^
+  --icon "assets\icon.ico" ^
+  --distpath "windows\dist" --workpath "windows\build" --specpath "windows\build" ^
+  --name "QbitMediaHook" windows\launch_hook.py
 if errorlevel 1 goto :fail
 
-echo [6/6] Build complete.
-echo Output: %cd%\dist\KodiMediaOrganizer.exe
-echo Output: %cd%\dist\QbitMediaHook.exe
+echo.
+echo Build complete!
+echo   TUI:  %cd%\windows\dist\KodiMediaOrganizer.exe
+echo   Hook: %cd%\windows\dist\QbitMediaHook.exe
 goto :end
 
 :fail
@@ -45,6 +43,4 @@ echo Build failed.
 exit /b 1
 
 :end
-echo.
-echo Done.
 endlocal
