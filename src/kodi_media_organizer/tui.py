@@ -51,15 +51,46 @@ from .platform_mac import (
     volume_root,
 )
 
-# 3-row vector-inspired terminal logo matching assets/icon.svg:
-#   Top cyan diamond (#38bdf8)
-#   Interlocking cyan & emerald hardlink rings + crisp white play badge
-#   Bottom emerald diamond (#34d399)
-BRAND_LOGO_MARKUP = (
-    "  [#38bdf8]◢▀◣[/]\n"
-    "[#38bdf8]◖[/][bold #f8fafc on #090e1a] ▶ [/][#34d399]◗[/]\n"
-    "  [#34d399]◥▄◤[/]"
-)
+# Pixel-art half-block logo matching assets/icon.svg (12x10 px -> 12 cols x 5 rows).
+# Uses only U+2580 (▀) so it renders with exact alignment in every macOS & Windows terminal.
+_LOGO_PALETTE = {
+    ".": "#111827",  # card surface (transparent corners)
+    "b": "#1e293b",  # squircle rim
+    "k": "#090e1a",  # squircle deep fill
+    "C": "#38bdf8",  # sky cyan (top diamond + left link)
+    "c": "#0c4a6e",  # cyan tint
+    "M": "#34d399",  # emerald (bottom diamond + right link)
+    "m": "#064e3b",  # emerald tint
+    "W": "#f8fafc",  # crisp white play arrow
+}
+_LOGO_GRID = [
+    "..bbbbbbbb..",
+    ".bkkkCCkkkb.",
+    "bkkCCccMMkkb",
+    "bCCkkCCkkMMb",
+    "bCkkCWkCkkMb",
+    "bCkkCWWCkkMb",
+    "bCCkkCCkkMMb",
+    "bkkCCmmMMkkb",
+    ".bkkkMMkkkb.",
+    "..bbbbbbbb..",
+]
+
+
+def _render_pixel_logo() -> str:
+    rows: list[str] = []
+    for y in range(0, len(_LOGO_GRID), 2):
+        top_row = _LOGO_GRID[y]
+        bot_row = _LOGO_GRID[y + 1]
+        cells = [
+            f"[{_LOGO_PALETTE[t]} on {_LOGO_PALETTE[b]}]▀[/]"
+            for t, b in zip(top_row, bot_row)
+        ]
+        rows.append("".join(cells))
+    return "\n".join(rows)
+
+
+PIXEL_LOGO_MARKUP = _render_pixel_logo()
 
 log = logging.getLogger("kodi_media_organizer")
 
@@ -563,40 +594,18 @@ class KodiMediaTUI(App):
         layout: vertical;
     }
 
-    /* Custom branded top bar with 3-row vector-inspired logo */
+    /* Custom sleek top bar */
     #topbar {
-        height: 4;
+        height: 3;
         background: #0f172a;
         border-bottom: solid #1e293b;
-        padding: 0 2;
+        padding: 1 2 0 2;
         align-vertical: middle;
     }
 
-    #logo_badge {
-        width: 7;
-        height: 3;
-        margin-right: 2;
-        content-align: center middle;
-    }
-
-    #brand_col {
-        width: 1fr;
-        height: 3;
-        content-align: left middle;
-    }
-
     #brand {
+        width: 1fr;
         color: #f8fafc;
-    }
-
-    #brand_sub {
-        color: #64748b;
-    }
-
-    #top_right {
-        width: auto;
-        height: 3;
-        align: right middle;
     }
 
     #top_status {
@@ -663,14 +672,42 @@ class KodiMediaTUI(App):
         border-title-color: #38bdf8;
         border-title-style: bold;
         border-title-align: left;
-        padding: 1 1;
+        padding: 0 1;
         height: auto;
         margin-bottom: 1;
     }
 
     #info_box {
         padding: 0 1;
+        margin-bottom: 1;
+    }
+
+    #brand_card {
+        background: #111827;
+        border: round #1e293b;
+        height: 1fr;
+        min-height: 7;
+        padding: 0 1;
         margin-bottom: 0;
+        align: center middle;
+    }
+
+    #brand_inner {
+        height: 5;
+        width: 100%;
+        align: center middle;
+    }
+
+    #logo_badge {
+        width: 12;
+        height: 5;
+        margin-right: 1;
+    }
+
+    #brand_meta {
+        width: 1fr;
+        height: 5;
+        content-align: left middle;
     }
 
     /* Uniform, sleek borderless sidebar action rows */
@@ -704,7 +741,7 @@ class KodiMediaTUI(App):
         background: #064e3b;
         color: #ecfdf5;
         text-style: bold;
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
 
     #actions_box Button.-primary-cta:hover {
@@ -917,16 +954,13 @@ class KodiMediaTUI(App):
     def compose(self) -> ComposeResult:
         plat = platform_label()
         with Horizontal(id="topbar"):
-            yield Static(BRAND_LOGO_MARKUP, id="logo_badge")
-            with Vertical(id="brand_col"):
-                yield Static(
-                    f"[bold #f8fafc]Kodi Media Organizer[/]  [#475569]│[/]  [#38bdf8]{plat}[/]  [#475569]v{__version__}[/]",
-                    id="brand",
-                )
-                yield Static("Zero-Space Hardlink Manager for qBittorrent → Kodi", id="brand_sub")
-            with Horizontal(id="top_right"):
-                yield Label("[bold #34d399]● READY[/]", id="top_status")
-                yield Static(datetime.datetime.now().strftime("%H:%M:%S"), id="clock")
+            yield Static(
+                f"[bold #38bdf8]◆[/] [bold #f8fafc]Kodi Media Organizer[/]  "
+                f"[#475569]│[/]  [#94a3b8]{plat}[/]  [#475569]v{__version__}[/]",
+                id="brand",
+            )
+            yield Label("[bold #34d399]● READY[/]", id="top_status")
+            yield Static(datetime.datetime.now().strftime("%H:%M:%S"), id="clock")
 
         with Horizontal(id="metrics"):
             yield MetricCard("STORAGE VOLUME", "Checking…", "", card_id="card_drive")
@@ -953,6 +987,18 @@ class KodiMediaTUI(App):
                 with info_box:
                     yield LoadingIndicator(id="spinner")
                     yield Static("", id="config_summary")
+
+                with Vertical(id="brand_card"):
+                    with Horizontal(id="brand_inner"):
+                        yield Static(PIXEL_LOGO_MARKUP, id="logo_badge")
+                        yield Static(
+                            f"[bold #f8fafc]Kodi Media[/]\n"
+                            f"[bold #38bdf8]Organizer[/]\n"
+                            f"[bold #34d399]v{__version__}[/]\n"
+                            f"[#94a3b8]{plat}[/]\n"
+                            f"[#64748b]MIT · uv[/]",
+                            id="brand_meta",
+                        )
 
             with Vertical(id="main_pane"):
                 with TabbedContent(id="tabs"):
@@ -1039,8 +1085,7 @@ class KodiMediaTUI(App):
         summary.update(
             f"[#64748b]Kodi[/] [#e2e8f0]{rich_escape(_short_path(kodi_root, 18))}[/]\n"
             f"[#64748b]DL[/]   [#e2e8f0]{rich_escape(_short_path(downloads_dir, 18))}[/]\n"
-            f"[#64748b]Auto[/] {auto_clean} [#64748b]TVMaze[/] {tvmaze}\n"
-            f"[#64748b]RPC[/]  {rpc}"
+            f"[#64748b]Clean[/] {auto_clean} [#64748b]TV[/] {tvmaze} [#64748b]RPC[/] {rpc}"
         )
 
         table = self.query_one("#library_table", DataTable)
