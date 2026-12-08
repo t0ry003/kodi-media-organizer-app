@@ -89,7 +89,7 @@ def test_tui_layout_has_no_sidebar_overflow_at_120x40(drive, tmp_path):
             for sel in ("#topbar", "#metrics", "#actions_box", "#info_box", "#brand_card", "#logo_badge", "#brand_meta", "#main_pane", "#log"):
                 r = app.query_one(sel).region
                 assert r.width > 0 and r.height > 0, f"{sel} collapsed"
-            assert app.query_one("#logo_badge").region.height == 7
+            assert app.query_one("#logo_badge").region.height >= 7
             assert app.query_one("#brand_meta").region.height == 2
 
     asyncio.run(run())

@@ -9,6 +9,7 @@ import contextlib
 import datetime
 import io
 import logging
+import math
 import os
 import queue
 import shutil
@@ -51,51 +52,148 @@ from .platform_mac import (
     volume_root,
 )
 
-# High-resolution pixel-art half-block logo matching assets/icon.svg (24x14 px -> 24 cols x 7 rows).
-# Uses only U+2580 (▀) so it renders with crisp, exact alignment in every macOS & Windows terminal.
-_LOGO_PALETTE = {
-    ".": "#111827",  # card surface (transparent outside squircle)
-    "r": "#1e293b",  # squircle rim
-    "k": "#090e1a",  # squircle deep fill
-    "d": "#0f172a",  # center play badge fill
-    "C": "#38bdf8",  # bright sky cyan (top diamond + left link + center ring)
-    "c": "#0c4a6e",  # soft cyan fill
-    "M": "#34d399",  # bright emerald (bottom diamond + right link)
-    "m": "#064e3b",  # soft emerald fill
-    "W": "#f8fafc",  # crisp white play triangle
-}
-_LOGO_GRID = [
-    "...........CC...........",
-    ".........CCccCC.........",
-    "........CccccccC........",
-    "..CCCCCC..CCCC..MMMMMM..",
-    "..CCkkkkCddWdddMkkkkMM..",
-    "..CkkkkkCddWWddMkkkkkM..",
-    "..CkkkkkCddWWWdMkkkkkM..",
-    "..CkkkkkCddWWddMkkkkkM..",
-    "..CCkkkkCddWdddMkkkkMM..",
-    "..CCCCCC..CCCC..MMMMMM..",
-    "........MmmmmmmM........",
-    ".........MMmmMM.........",
-    "...........MM...........",
-    "........................",
-]
+# ---------------------------------------------------------------------------
+# High-fidelity SDF rasterizer of assets/icon.svg into true-color half-blocks
+# ---------------------------------------------------------------------------
+_ICON_CACHE: dict[int, str] = {}
 
 
-def _render_pixel_logo() -> str:
-    rows: list[str] = []
-    for y in range(0, len(_LOGO_GRID), 2):
-        top_row = _LOGO_GRID[y]
-        bot_row = _LOGO_GRID[y + 1]
-        cells = [
-            f"[{_LOGO_PALETTE[t]} on {_LOGO_PALETTE[b]}]▀[/]"
-            for t, b in zip(top_row, bot_row)
-        ]
-        rows.append("".join(cells))
-    return "\n".join(rows)
+def _sd_rrect(px: float, py: float, cx: float, cy: float, hx: float, hy: float, r: float) -> float:
+    dx = abs(px - cx) - (hx - r)
+    dy = abs(py - cy) - (hy - r)
+    return math.hypot(max(dx, 0.0), max(dy, 0.0)) + min(max(dx, dy), 0.0) - r
 
 
-PIXEL_LOGO_MARKUP = _render_pixel_logo()
+def _sd_diamond(px: float, py: float, cx: float, cy: float, r: float) -> float:
+    return (abs(px - cx) + abs(py - cy) - r) / 1.4142135623730951
+
+
+def _in_triangle(
+    px: float, py: float,
+    ax: float, ay: float, bx: float, by: float, cx: float, cy: float,
+) -> bool:
+    d1 = (px - cx) * (ay - cy) - (ax - cx) * (py - cy)
+    d2 = (px - ax) * (by - ay) - (bx - ax) * (py - ay)
+    d3 = (px - bx) * (cy - by) - (cx - bx) * (py - by)
+    return not ((d1 < 0 or d2 < 0 or d3 < 0) and (d1 > 0 or d2 > 0 or d3 > 0))
+
+
+def _sample_svg_icon(x: float, y: float) -> tuple[float, float, float]:
+    """Sample assets/icon.svg (256x256 viewBox) at (x, y) over the #090e1a canvas."""
+    canvas = (9.0, 14.0, 26.0)      # #090e1a screen background
+    bg0 = (23.0, 37.0, 84.0)        # #172554
+    bg1 = (15.0, 23.0, 42.0)        # #0f172a
+    bg2 = (9.0, 14.0, 26.0)         # #090e1a
+    cyan0 = (56.0, 189.0, 248.0)    # #38bdf8
+    cyan1 = (2.0, 132.0, 199.0)     # #0284c7
+    mint0 = (52.0, 211.0, 153.0)    # #34d399
+    mint1 = (5.0, 150.0, 105.0)     # #059669
+    rim_mid = (30.0, 41.0, 59.0)    # #1e293b
+    white = (248.0, 250.0, 252.0)   # #f8fafc
+
+    def lerp3(a: tuple[float, float, float], b: tuple[float, float, float], t: float) -> tuple[float, float, float]:
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+
+    # Outer macOS squircle: x,y in [10..246], rx=54
+    d_sq = _sd_rrect(x, y, 128.0, 128.0, 118.0, 118.0, 54.0)
+    if d_sq > 2.5:
+        return canvas
+
+    t = max(0.0, min(1.0, ((x - 24.0) + (y - 16.0)) / 432.0))
+    col = lerp3(bg0, bg1, t / 0.45) if t < 0.45 else lerp3(bg1, bg2, (t - 0.45) / 0.55)
+
+    # Subtle radial glow behind center
+    dist_g = math.hypot(x - 128.0, y - 112.0) / 123.0
+    if dist_g < 1.0:
+        col = lerp3(col, cyan0, 0.24 * (1.0 - dist_g))
+
+    # Subtle outer Kodi diamond frame
+    d_od = _sd_diamond(x, y, 128.0, 128.0, 90.0)
+    if d_od <= 0.0:
+        col = lerp3(col, (11.0, 17.0, 32.0), 0.5)
+    if abs(d_od) <= 3.0:
+        col = lerp3(col, rim_mid, 0.9)
+
+    # Top cyan diamond + dot
+    d_td = _sd_diamond(x, y, 128.0, 76.0, 40.0)
+    t_c = max(0.0, min(1.0, ((x - 60.0) + (y - 48.0)) / 296.0))
+    cyan = lerp3(cyan0, cyan1, t_c)
+    if d_td <= 0.0:
+        col = lerp3(col, cyan, 0.28)
+    if abs(d_td) <= 4.5:
+        col = cyan
+    if math.hypot(x - 128.0, y - 58.0) <= 6.0:
+        col = cyan0
+
+    # Bottom emerald diamond + dot
+    d_bd = _sd_diamond(x, y, 128.0, 180.0, 40.0)
+    t_m = max(0.0, min(1.0, ((x - 88.0) + (y - 88.0)) / 228.0))
+    mint = lerp3(mint0, mint1, t_m)
+    if d_bd <= 0.0:
+        col = lerp3(col, mint, 0.26)
+    if abs(d_bd) <= 4.5:
+        col = mint
+    if math.hypot(x - 128.0, y - 198.0) <= 6.0:
+        col = mint0
+
+    # Interlocking hardlink rings (left cyan, right emerald)
+    if abs(_sd_rrect(x, y, 88.0, 128.0, 40.0, 26.0, 26.0)) <= 8.5:
+        col = cyan
+    if abs(_sd_rrect(x, y, 168.0, 128.0, 40.0, 26.0, 26.0)) <= 8.5:
+        col = mint
+
+    # Center circular play badge + bright white play triangle
+    d_c = math.hypot(x - 128.0, y - 128.0)
+    if d_c <= 31.0:
+        col = bg1
+        if d_c >= 24.5:
+            col = cyan0
+        if _in_triangle(x, y, 117.0, 110.0, 149.0, 128.0, 117.0, 146.0):
+            col = white
+
+    # Glowing gradient squircle rim
+    if -5.0 <= d_sq <= 2.5:
+        tr = max(0.0, min(1.0, (x + y) / 512.0))
+        rim_col = lerp3(cyan0, rim_mid, tr * 2.0) if tr < 0.5 else lerp3(rim_mid, mint0, (tr - 0.5) * 2.0)
+        col = lerp3(col, rim_col, 0.8)
+    return col
+
+
+def render_icon_pixel_art(size: int = 20) -> str:
+    """Render a true 1:1 square high-fidelity pixel-art version of ``assets/icon.svg``.
+
+    ``size`` is the pixel width & height (must be even; occupies ``size`` cols x ``size // 2`` rows).
+    """
+    size = max(12, min(26, size - (size % 2)))
+    if size in _ICON_CACHE:
+        return _ICON_CACHE[size]
+
+    ss = 5  # 5x5 MSAA supersampling for silky rounded squircle corners
+    inv = 1.0 / (ss * ss)
+    scale = 256.0 / size
+    grid: list[list[str]] = []
+    for py in range(size):
+        row: list[str] = []
+        for px in range(size):
+            r_acc = g_acc = b_acc = 0.0
+            for sy in range(ss):
+                v = (py + (sy + 0.5) / ss) * scale
+                for sx in range(ss):
+                    u = (px + (sx + 0.5) / ss) * scale
+                    r, g, b = _sample_svg_icon(u, v)
+                    r_acc += r
+                    g_acc += g
+                    b_acc += b
+            row.append(f"#{int(r_acc * inv):02x}{int(g_acc * inv):02x}{int(b_acc * inv):02x}")
+        grid.append(row)
+
+    lines = [
+        "".join(f"[{grid[y][x]} on {grid[y + 1][x]}]▀[/]" for x in range(size))
+        for y in range(0, size, 2)
+    ]
+    rendered = "\n".join(lines)
+    _ICON_CACHE[size] = rendered
+    return rendered
 
 log = logging.getLogger("kodi_media_organizer")
 
@@ -688,18 +786,19 @@ class KodiMediaTUI(App):
     }
 
     #brand_card {
-        background: #111827;
-        border: round #1e293b;
+        background: #090e1a;
+        border: none;
         height: 1fr;
-        min-height: 11;
-        padding: 0 1;
+        min-height: 10;
+        padding: 0;
         margin-bottom: 0;
         align: center middle;
     }
 
     #logo_badge {
-        width: 24;
-        height: 7;
+        width: 100%;
+        height: auto;
+        text-align: center;
         content-align: center middle;
     }
 
@@ -990,7 +1089,7 @@ class KodiMediaTUI(App):
                     yield Static("", id="config_summary")
 
                 with Vertical(id="brand_card"):
-                    yield Static(PIXEL_LOGO_MARKUP, id="logo_badge")
+                    yield Static(render_icon_pixel_art(18), id="logo_badge")
                     yield Static(
                         f"[bold #f8fafc]Kodi Media[/] [bold #38bdf8]Organizer[/]\n"
                         f"[bold #34d399]v{__version__}[/] [#475569]·[/] [#94a3b8]{plat}[/] [#475569]·[/] [#64748b]MIT[/]",
@@ -1026,8 +1125,19 @@ class KodiMediaTUI(App):
         self._render_setup_guide()
         if not self._resolve_paths()["kodi_root"]:
             self.query_one("#tabs", TabbedContent).active = "tab_guide"
+        self._fit_logo_to_terminal()
         self.set_interval(0.15, self._poll_logs)
         self.set_interval(1.0, self._tick_clock)
+
+    def on_resize(self) -> None:
+        self._fit_logo_to_terminal()
+
+    def _fit_logo_to_terminal(self) -> None:
+        """Pick the largest true-square (1:1) pixel-art icon size that fits below WORKSPACE."""
+        # Overhead outside #brand_card: topbar(3)+metrics(6)+workspace_pad(2)+footer(1)+actions(11)+info(6)=29
+        avail_rows = max(6, self.size.height - 29 - 2)  # leave 2 rows for #brand_meta
+        px_size = max(14, min(26, avail_rows * 2))
+        self.query_one("#logo_badge", Static).update(render_icon_pixel_art(px_size))
 
     def _tick_clock(self) -> None:
         self.query_one("#clock", Static).update(datetime.datetime.now().strftime("%H:%M:%S"))
