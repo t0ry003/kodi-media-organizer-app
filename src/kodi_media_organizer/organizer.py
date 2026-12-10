@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -166,7 +168,7 @@ def _file_filter_reason(name: str) -> str | None:
 
 
 def collect_files(content_path: Path) -> tuple[list[Path], list[tuple[Path, str]]]:
-    """Return ``(media_files, ignored)`` for a torrent content path (file or folder)."""
+    """Return ``(media_files, ignored)`` for a torrent content path using fast ``os.scandir``."""
     files: list[Path] = []
     ignored: list[tuple[Path, str]] = []
     if content_path.is_file():
@@ -174,25 +176,39 @@ def collect_files(content_path: Path) -> tuple[list[Path], list[tuple[Path, str]
         (ignored.append((content_path, reason)) if reason else files.append(content_path))
         return files, ignored
 
-    for root, dirs, names in os.walk(content_path):
-        kept = []
-        for d in sorted(dirs):
-            if d.startswith("."):
-                ignored.append((Path(root, d), "hidden directory"))
-            elif is_extras_dir(d):
-                ignored.append((Path(root, d), "extras/sample directory"))
+    def _walk(directory: Path) -> None:
+        try:
+            with os.scandir(directory) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return
+        subdirs: list[Path] = []
+        for entry in entries:
+            name = entry.name
+            path = Path(entry.path)
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if name.startswith("."):
+                    ignored.append((path, "hidden directory"))
+                elif is_extras_dir(name):
+                    ignored.append((path, "extras/sample directory"))
+                else:
+                    subdirs.append(path)
             else:
-                kept.append(d)
-        dirs[:] = kept
-        for name in sorted(names):
-            path = Path(root, name)
-            reason = _file_filter_reason(name)
-            if reason == "not a media file":
-                continue  # .nfo, .txt, .jpg ... silently ignored
-            if reason:
-                ignored.append((path, reason))
-            else:
-                files.append(path)
+                reason = _file_filter_reason(name)
+                if reason == "not a media file":
+                    continue  # .nfo, .txt, .jpg ... silently ignored
+                if reason:
+                    ignored.append((path, reason))
+                else:
+                    files.append(path)
+        for sd in subdirs:
+            _walk(sd)
+
+    _walk(content_path)
     return files, ignored
 
 
@@ -431,6 +447,73 @@ def scan_downloads_folder(downloads_dir: Path, cfg: OrganizerConfig) -> tuple[in
         total_linked += sum(1 for o in report.outcomes if o.changed)
         total_errors += len(report.errors)
     return total_linked, total_errors
+
+
+def simulate_self_test(kodi_root: Path) -> tuple[bool, list[str]]:
+    """Run a zero-footprint live end-to-end self-test on ``kodi_root``'s drive.
+
+    Creates a temporary hidden sandbox folder inside ``kodi_root``, runs Movie + RO subtitle
+    linking, TV multi-episode linking, inode verification, and orphan cleanup, then removes
+    the sandbox completely so zero test files remain.
+    """
+    t0 = time.perf_counter()
+    lines: list[str] = []
+    sandbox = Path(kodi_root) / f".kmo-selftest-{os.getpid()}"
+    ok = True
+    try:
+        dl = sandbox / "Downloads"
+        movies = sandbox / "Kodi" / "Movies"
+        tv = sandbox / "Kodi" / "TV Shows"
+        (dl / "Dune.Part.Two.2024.2160p.WEB-DL-PlayWEB" / "Subs").mkdir(parents=True, exist_ok=True)
+        (dl / "Severance.S02.2160p.ATVP-PlayWEB").mkdir(parents=True, exist_ok=True)
+
+        m_src = dl / "Dune.Part.Two.2024.2160p.WEB-DL-PlayWEB" / "Dune.Part.Two.2024.2160p.mkv"
+        s_src = dl / "Dune.Part.Two.2024.2160p.WEB-DL-PlayWEB" / "Subs" / "Romana.srt"
+        t_src = dl / "Severance.S02.2160p.ATVP-PlayWEB" / "Severance.S02E01E02.2160p.mkv"
+        m_src.write_bytes(b"kmo-selftest-movie")
+        s_src.write_text("1\n00:00:01,000 --> 00:00:02,000\nTest\n", encoding="utf-8")
+        t_src.write_bytes(b"kmo-selftest-tv")
+
+        cfg = OrganizerConfig(movies_dest=movies, tv_dest=tv, fetch_metadata=False)
+        r_mov = organize(Torrent(m_src.parent, name=m_src.parent.name), cfg)
+        r_tv = organize(Torrent(t_src.parent, name=t_src.parent.name), cfg)
+
+        m_dst = movies / "Dune Part Two (2024)" / "Dune Part Two (2024).mkv"
+        s_dst = movies / "Dune Part Two (2024)" / "Dune Part Two (2024).ro.srt"
+        t_dst = tv / "Severance" / "Season 02" / "Severance - S02E01E02.mkv"
+
+        if m_dst.exists() and s_dst.exists():
+            same_ino = (not m_dst.is_symlink()) and (os.stat(m_src).st_ino == os.stat(m_dst).st_ino)
+            mode = "hardlink (0 bytes duplicated!)" if same_ino else "symlink fallback (non-APFS/NTFS)"
+            lines.append(f"[OK] Movie + RO subtitle linked via {mode}")
+        else:
+            ok = False
+            lines.append(f"[FAIL] Movie link check failed ({r_mov.summary()})")
+
+        if t_dst.exists():
+            lines.append("[OK] Multi-episode TV pack parsed -> Severance/Season 02/Severance - S02E01E02.mkv")
+        else:
+            ok = False
+            lines.append(f"[FAIL] TV pack check failed ({r_tv.summary()})")
+
+        # Verify automatic orphan cleanup
+        m_src.unlink()
+        s_src.unlink()
+        cleaned = linker.clean_orphans(movies, "movies")
+        if cleaned == 2 and not (movies / "Dune Part Two (2024)").exists():
+            lines.append("[OK] Auto-cleanup removed deleted movie links & empty folder cleanly")
+        else:
+            ok = False
+            lines.append(f"[FAIL] Orphan cleanup check removed {cleaned} link(s)")
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        lines.append(f"[OK] Self-test finished in {elapsed_ms:.0f} ms — sandbox cleaned up")
+    except OSError as exc:
+        ok = False
+        lines.append(f"[FAIL] Self-test I/O error on {kodi_root}: {exc}")
+    finally:
+        shutil.rmtree(sandbox, ignore_errors=True)
+    return ok, lines
 
 
 def _log_outcome(o: LinkOutcome) -> None:

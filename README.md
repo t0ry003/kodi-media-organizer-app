@@ -20,10 +20,11 @@ Keep seeding forever with **0 bytes duplicated, zero manual intervention**, and 
 <p>
   <a href="#-preview">Preview</a> •
   <a href="#-why-kodi-media-organizer">Features</a> •
+  <a href="GUIDE.md"><b>Beginner's Guide</b></a> •
   <a href="#-quick-start-macos--windows">Quick Start</a> •
   <a href="#-torrent-client-hooks--macos-auto-sync">Client Hooks</a> •
   <a href="#-cli-reference">CLI</a> •
-  <a href="windows/README.md">Windows Guide</a>
+  <a href="windows/README.md">Windows</a>
 </p>
 
 </div>
@@ -116,9 +117,12 @@ cd ~/Repositories/kodi-media-organizer-app
 kodi-tui
 ```
 
-Works identically on **macOS and Windows**! On first launch, `kodi-tui` opens its built-in **Setup Guide** tab (`8`) with live checkmarks, a 1-click **`⚙ Pick SSD`** button, **`⇣ Add to PATH`**, and **`⎘ Copy qBit Cmd`** (copies your exact personalized qBittorrent hook command straight to clipboard).
+Works identically on **macOS and Windows**! On first launch, `kodi-tui` opens its built-in **Interactive Setup Studio** (`8`) + **Guided Setup Wizard** (`4`):
+- **Smart Storage Advisor (≤ 500 GB aware):** Scans your local drive & external SSDs — automatically recommends an external APFS/NTFS SSD when your internal drive is ≤ 500 GB, while letting you pick **External SSD** or **Local Disk (`~/Media`)** in 1 click.
+- **Interactive Client Selector Menu:** Switch between **Transmission**, **qBittorrent**, **Deluge**, and **Any Client (Auto-Sync)** to get exact step-by-step instructions and 1-click hook copy.
+- **Storage & Space-Saver Tab:** Live usage bar, remaining 1080p/4K capacity estimator, 0-copy savings meter, duplicate-release detector, and 1-click **`▶ Self-Test`**.
 
-Press **`5` (Run Doctor)** anytime to verify your drive mount, APFS/NTFS filesystem, same-volume inode check, and permissions.
+> 📖 **First time setting this up?** Read the full step-by-step **[Complete Beginner's Guide (`GUIDE.md`)](GUIDE.md)**!
 
 ---
 
@@ -201,6 +205,8 @@ Add two video sources in Kodi:
 | `--write-hooks` | | Generate executable `transmission-done.sh` and `deluge-done.sh` scripts |
 | `--install-launchagent` / `--uninstall-launchagent` | | Install or remove the macOS `StartOnMount` + `WatchPaths` auto-sync LaunchAgent |
 | `--doctor` | | Verify mount, SSD free space, hardlink probe, same-volume check & print client hooks |
+| `--storage-report` | | Audit drive usage, 0-copy savings, remaining 1080p/4K fit, top titles & duplicate releases |
+| `--self-test` | | Run a safe, zero-footprint live hardlink, parsing & orphan-cleanup test on your drive |
 | `--kodi-rpc-url URL` | | Trigger Kodi `VideoLibrary.Scan` / `VideoLibrary.Clean` over JSON-RPC |
 | `--notify` | | Post a macOS notification banner on completion |
 | `--settle-timeout SEC` | | Wait for `.!qB` / `.part` file renames before linking (default: `5`) |
@@ -266,7 +272,7 @@ uv sync
 uv run pytest -v
 ```
 
-The test suite (**104 tests**) simulates `/Volumes/MediaDrive/{Downloads,Kodi}` and verifies single-file movies, folder-wrapped movies with `.forced`/`.sdh` subtitles, FileList.io releases (`PlayWEB`/`PlayBD`/`RoSubbed`, `Romana.srt`, `1923`/`1883`, mini-series, Blu-ray `BDMV/STREAM` main-feature selection, largest-file collision preference, packed `.rar` warnings), multi-episode TV packs, inode equality (`st_ino`), `EXDEV` symlink fallback, `.bak` mapping recovery, 100%-missing orphan circuit-breaker, disk-backed TVMaze cache + HTTP 429 retry, Transmission/Deluge/LaunchAgent hooks, unmounted SSD pending catch-up queue, `--sync-all`, Kodi JSON-RPC, and headless TUI layout & live search filtering.
+The test suite (**108 tests**) simulates `/Volumes/MediaDrive/{Downloads,Kodi}` and verifies single-file movies, folder-wrapped movies with `.forced`/`.sdh` subtitles, FileList.io releases (`PlayWEB`/`PlayBD`/`RoSubbed`, `Romana.srt`, `1923`/`1883`, mini-series, Blu-ray `BDMV/STREAM` main-feature selection, largest-file collision preference, packed `.rar` warnings), multi-episode TV packs, inode equality (`st_ino`), `EXDEV` symlink fallback, `.bak` mapping recovery, 100%-missing orphan circuit-breaker, disk-backed TVMaze cache + HTTP 429 retry, Transmission/Deluge/LaunchAgent hooks, unmounted SSD pending catch-up queue, `--sync-all`, `--storage-report` duplicate audit, `--self-test`, ≤500 GB Storage Advisor recommendations, Kodi JSON-RPC, and headless TUI layout, Setup Wizard, interactive client guide & Storage tab.
 
 ---
 

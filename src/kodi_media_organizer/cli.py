@@ -18,8 +18,8 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from . import __version__, linker
-from .organizer import OrganizerConfig, Torrent, organize, scan_downloads_folder
+from . import __version__, linker, storage
+from .organizer import OrganizerConfig, Torrent, organize, scan_downloads_folder, simulate_self_test
 from .platform_mac import (
     DEFAULT_CONFIG_FILE,
     DEFAULT_LOCK_FILE,
@@ -109,6 +109,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Remove the macOS auto-sync LaunchAgent")
     maint.add_argument("--doctor", action="store_true",
                        help="Verify drive mount, SSD free space, hardlink support, and print client hook commands")
+    maint.add_argument("--storage-report", action="store_true",
+                       help="Audit SSD free space, hardlink savings, top space consumers & duplicate releases")
+    maint.add_argument("--self-test", action="store_true",
+                       help="Run a safe, zero-footprint live hardlink, parsing & orphan-cleanup self-test on your drive")
 
     misc = p.add_argument_group("logging / misc")
     misc.add_argument("--config", type=Path, help=f"TOML config file (default: {DEFAULT_CONFIG_FILE})")
@@ -402,6 +406,21 @@ def _run(args: argparse.Namespace, log_file: Path | None) -> int:
 
     if args.doctor:
         return _run_doctor(kodi_root, movies_dest, tv_dest, downloads_dir, volume, log_file)
+
+    if args.storage_report:
+        rep = storage.analyze_storage(kodi_root, movies_dest, tv_dest, downloads_dir)
+        print(storage.format_storage_report_text(rep))
+        return EXIT_OK
+
+    if args.self_test:
+        if unmounted_volumes([kodi_root], volume):
+            print(f"[FAIL] Volume for {kodi_root} is not mounted.")
+            return EXIT_ERROR
+        kodi_root.mkdir(parents=True, exist_ok=True)
+        ok, lines = simulate_self_test(kodi_root)
+        for line in lines:
+            print(line)
+        return EXIT_OK if ok else EXIT_ERROR
 
     content_path, torrent_name, torrent_category, client_src = resolve_torrent_args(args)
     if client_src in ("transmission", "deluge"):

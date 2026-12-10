@@ -37,19 +37,23 @@ from textual.widgets import (
     TabPane,
 )
 
-from . import __version__, cli, linker
+from . import __version__, cli, guides, linker, storage
 from .logo import select_logo
-from .organizer import MOVIE, TV, OrganizerConfig, Torrent, organize, scan_downloads_folder
+from .organizer import MOVIE, TV, OrganizerConfig, Torrent, organize, scan_downloads_folder, simulate_self_test
 from .platform_mac import (
     DEFAULT_CONFIG_FILE,
     DEFAULT_LOCK_FILE,
     DEFAULT_LOG_FILE,
+    StorageTarget,
+    discover_storage_targets,
     disk_usage_info,
     format_bytes as _format_bytes,
     install_launchagent,
     launchagent_plist_path,
     load_pending,
+    mounted_external_volumes as _mounted_external_volumes,
     platform_label,
+    reveal_in_file_manager,
     run_lock,
     unmounted_volumes,
     volume_fstype,
@@ -61,33 +65,11 @@ from .platform_mac import (
 log = logging.getLogger("kodi_media_organizer")
 
 
-def _mounted_external_volumes() -> list[Path]:
-    found: list[Path] = []
-    if os.name == "nt":
-        for letter in "DEFGHIJKLMNOPQRSTUVWXYZ":
-            drive = Path(f"{letter}:\\")
-            if drive.exists():
-                found.append(drive)
-        return found
-    volumes = Path("/Volumes")
-    if volumes.is_dir():
-        for entry in sorted(volumes.iterdir()):
-            if entry.name.startswith(".") or entry.is_symlink():
-                continue
-            if entry.name in ("Macintosh HD", "Recovery", "Preboot", "VM", "Data"):
-                continue
-            if os.path.ismount(entry):
-                found.append(entry)
-    return found
-
-
 def _detect_default_drive() -> str:
-    vols = _mounted_external_volumes()
-    if vols:
-        if os.name == "nt":
-            return str(vols[0] / "Media")
-        return str(vols[0])
-    return r"D:\Media" if os.name == "nt" else "/Volumes/MediaDrive"
+    targets, _ = discover_storage_targets()
+    if targets:
+        return str(targets[0].path)
+    return r"D:\Media" if os.name == "nt" else str(Path.home() / "Media")
 
 
 def _kodi_organize_executable() -> Path:
@@ -228,16 +210,20 @@ def _compute_library_stats(movies_dest: Path | None, tv_dest: Path | None) -> di
                 tv_shows.add(top)
 
             size_str = "—"
-            if dst_exists and not dst_p.is_symlink():
-                try:
-                    st = os.stat(dst_p)
-                    size_str = _format_bytes(st.st_size)
-                    if src_exists and st.st_nlink >= 2:
-                        saved_bytes += st.st_size
-                except OSError:
-                    pass
-            elif dst_exists and dst_p.is_symlink():
-                size_str = "symlink"
+            try:
+                lst = os.lstat(dst_str)
+                dst_exists = True
+            except OSError:
+                lst = None
+                dst_exists = False
+
+            if dst_exists and lst is not None:
+                if os.path.islink(dst_str):
+                    size_str = "symlink"
+                else:
+                    size_str = _format_bytes(lst.st_size)
+                    if src_exists and lst.st_nlink >= 2:
+                        saved_bytes += lst.st_size
 
             kind_badge = "[#38bdf8]Movie[/]" if kind == "Movie" else "[#a78bfa]TV[/]"
             if not src_exists:
@@ -264,8 +250,13 @@ def _compute_library_stats(movies_dest: Path | None, tv_dest: Path | None) -> di
     }
 
 
-def initialize_workspace(drive_root: Path, config_path: Path | None = None) -> dict[str, Path]:
-    """Create Downloads + Kodi/{Movies,TV Shows} on the drive and write config.toml."""
+def initialize_workspace(
+    drive_root: Path,
+    config_path: Path | None = None,
+    *,
+    preferred_client: str | None = None,
+) -> dict[str, Path]:
+    """Create Downloads + Kodi/{Movies,TV Shows} on the chosen drive (external or local) and write config.toml."""
     drive_root = drive_root.expanduser().resolve()
     downloads_dir = drive_root / "Downloads"
     kodi_root = drive_root / "Kodi"
@@ -283,6 +274,12 @@ def initialize_workspace(drive_root: Path, config_path: Path | None = None) -> d
     clean_orphans = bool(existing.get("clean_orphans", True))
     notify = bool(existing.get("notify", False))
     kodi_rpc_url = str(existing.get("kodi_rpc_url", ""))
+    client_id = guides.normalize_client_id(preferred_client or existing.get("preferred_client"))
+    storage_mode = (
+        "external"
+        if (str(drive_root).startswith("/Volumes/") if os.name != "nt" else not str(drive_root).lower().startswith("c:\\"))
+        else "local"
+    )
     overrides = existing.get("show_name_overrides", {
         "That Night (2026)": "Esa noche",
         "Star Wars Maul Shadow Lord": "Star Wars: Maul - Shadow Lord",
@@ -292,11 +289,13 @@ def initialize_workspace(drive_root: Path, config_path: Path | None = None) -> d
         return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
     lines = [
-        "# Kodi Media Organizer macOS configuration",
+        "# Kodi Media Organizer configuration",
         f"kodi_root = {_toml_str(str(kodi_root))}",
         f"downloads_dir = {_toml_str(str(downloads_dir))}",
         f"movies_dest = {_toml_str(str(movies_dest))}",
         f"tv_dest = {_toml_str(str(tv_dest))}",
+        f"preferred_client = {_toml_str(client_id)}",
+        f"storage_mode = {_toml_str(storage_mode)}",
         f"fetch_metadata = {'true' if fetch_metadata else 'false'}",
         f"clean_orphans = {'true' if clean_orphans else 'false'}",
         f"notify = {'true' if notify else 'false'}",
@@ -323,6 +322,12 @@ def initialize_workspace(drive_root: Path, config_path: Path | None = None) -> d
         result["transmission_hook"] = write_transmission_hook(exe, kodi_root)
         result["deluge_hook"] = write_deluge_hook(exe, kodi_root)
     return result
+
+
+def _render_usage_bar(pct_used: float, width: int = 28) -> str:
+    filled = max(0, min(width, int(round(pct_used / 100.0 * width))))
+    color = "#f87171" if pct_used >= 95.0 else ("#fbbf24" if pct_used >= 85.0 else "#38bdf8")
+    return f"[{color}]{'█' * filled}[/][#1e293b]{'░' * (width - filled)}[/]"
 
 
 def _style_log_line(raw: str) -> str:
@@ -364,28 +369,68 @@ class _QueueStream(io.TextIOBase):
         return len(s)
 
 
-class SetupScreen(ModalScreen[str | None]):
-    """Dimmed-backdrop modal to pick an external APFS SSD and initialize the workspace."""
+class SetupScreen(ModalScreen[tuple[str, str] | None]):
+    """Interactive Guided Setup Wizard: pick External SSD or Local Disk + your Torrent Client."""
 
     CSS = """
     SetupScreen {
         align: center middle;
-        background: rgba(6, 10, 20, 0.78);
+        background: rgba(6, 10, 20, 0.80);
     }
 
     #panel {
-        width: 74;
+        width: 84;
+        max-height: 90%;
         height: auto;
-        padding: 1 3 2 3;
+        padding: 1 3 1 3;
         border: round #38bdf8;
         border-title-color: #38bdf8;
         border-title-style: bold;
         background: #0f172a;
+        overflow-y: auto;
     }
 
-    #subtitle {
-        color: #94a3b8;
+    #wiz_advice {
+        color: #cbd5e1;
+        background: #111827;
+        border: round #1e293b;
+        padding: 0 1;
         margin-bottom: 1;
+    }
+
+    .wiz-section {
+        color: #38bdf8;
+        text-style: bold;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+
+    #drive_choices {
+        height: auto;
+        margin-bottom: 1;
+    }
+
+    #drive_choices Button {
+        width: 100%;
+        height: 1;
+        min-height: 1;
+        border: none;
+        background: #111827;
+        color: #cbd5e1;
+        padding: 0 1;
+        content-align: left middle;
+        text-align: left;
+    }
+
+    #drive_choices Button:hover {
+        background: #1e293b;
+        color: #f8fafc;
+    }
+
+    #drive_choices Button.-selected {
+        background: #064e3b;
+        color: #ecfdf5;
+        text-style: bold;
     }
 
     #setup_root {
@@ -403,10 +448,43 @@ class SetupScreen(ModalScreen[str | None]):
         border: round #38bdf8;
     }
 
+    #wiz_clients {
+        height: 1;
+        margin-bottom: 1;
+    }
+
+    #wiz_clients Button {
+        height: 1;
+        min-height: 1;
+        min-width: 8;
+        width: auto;
+        border: none;
+        padding: 0 2;
+        margin-right: 1;
+        background: #1e293b;
+        color: #cbd5e1;
+    }
+
+    #wiz_clients Button:hover {
+        background: #334155;
+        color: #f8fafc;
+    }
+
+    #wiz_clients Button.-selected {
+        background: #0284c7;
+        color: #f8fafc;
+        text-style: bold;
+    }
+
+    #wiz_client_note {
+        color: #94a3b8;
+        margin-bottom: 1;
+    }
+
     #setup_buttons {
         height: auto;
         align: right middle;
-        padding-top: 1;
+        padding-top: 0;
     }
 
     #setup_buttons Button {
@@ -427,39 +505,58 @@ class SetupScreen(ModalScreen[str | None]):
     }
 
     #create {
-        background: #0284c7;
-        color: #f8fafc;
+        background: #059669;
+        color: #ffffff;
         text-style: bold;
     }
 
     #create:hover {
-        background: #0ea5e9;
+        background: #10b981;
     }
     """
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, default_root: str) -> None:
+    def __init__(self, default_root: str, default_client: str | None = None) -> None:
         super().__init__()
         self.default_root = default_root
+        self.selected_client = guides.normalize_client_id(default_client)
+        self.targets, self.advice = discover_storage_targets()
 
     def compose(self) -> ComposeResult:
-        is_win = os.name == "nt"
-        fs_name = "NTFS" if is_win else "APFS"
-        example = r"D:\Media" if is_win else "/Volumes/MediaDrive"
         panel = Vertical(id="panel")
-        panel.border_title = f" ⚙ Setup {fs_name} Workspace "
+        panel.border_title = " ⚙ Guided Setup Wizard — Storage & Torrent Client "
         with panel:
-            yield Static(
-                f"Enter your media drive folder (e.g. {example}).\n"
-                "Creates Downloads/, Kodi/Movies/, Kodi/TV Shows/, writes config.toml,\n"
-                "and copies the qBittorrent hook command to your clipboard.",
-                id="subtitle",
+            yield Static(f"[bold #34d399]⚡ Storage Advisor:[/] {rich_escape(self.advice)}", id="wiz_advice")
+            yield Static("1. Pick Storage Location (External SSD or Local Disk)", classes="wiz-section")
+            with Vertical(id="drive_choices"):
+                for idx, t in enumerate(self.targets[:4]):
+                    badge = "★ REC" if t.recommended else ("  EXT" if t.kind == "external" else "  LOC")
+                    hl = "0B links" if t.hardlink_ready else "symlink"
+                    label = (
+                        f"{badge}  {t.label[:20]:<20}  {t.fstype.upper():<4}  "
+                        f"{_format_bytes(t.free_bytes)} / {_format_bytes(t.total_bytes)} free · {hl}"
+                    )
+                    cls = "-selected" if str(t.path) == self.default_root or (idx == 0 and not self.default_root) else ""
+                    yield Button(label, id=f"drv_{idx}", classes=cls)
+            yield Input(
+                value=self.default_root,
+                id="setup_root",
+                placeholder="/Volumes/MediaDrive  or  ~/Media",
             )
-            yield Input(value=self.default_root, id="setup_root", placeholder=example)
+            yield Static("2. Pick Your Torrent Client", classes="wiz-section")
+            with Horizontal(id="wiz_clients"):
+                for cid in guides.CLIENT_ORDER:
+                    prof = guides.CLIENT_PROFILES[cid]
+                    cls = "-selected" if cid == self.selected_client else ""
+                    yield Button(prof.short_label, id=f"wiz_cli_{cid}", classes=cls)
+            yield Static(
+                rich_escape(guides.CLIENT_PROFILES[self.selected_client].tagline),
+                id="wiz_client_note",
+            )
             with Horizontal(id="setup_buttons"):
                 yield Button("Cancel", id="cancel")
-                yield Button("Create & Copy Command", id="create")
+                yield Button("✓ Create Workspace & Hook", id="create")
 
     def on_mount(self) -> None:
         self.query_one("#setup_root", Input).focus()
@@ -468,11 +565,33 @@ class SetupScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        self.dismiss(event.value.strip())
+        val = event.value.strip()
+        self.dismiss((val, self.selected_client) if val else None)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "create":
-            self.dismiss(self.query_one("#setup_root", Input).value.strip())
+        bid = event.button.id or ""
+        if bid.startswith("drv_"):
+            idx = int(bid.split("_", 1)[1])
+            if 0 <= idx < len(self.targets):
+                chosen = self.targets[idx]
+                self.query_one("#setup_root", Input).value = str(chosen.path)
+                for i in range(min(4, len(self.targets))):
+                    btn = self.query_one(f"#drv_{i}", Button)
+                    btn.set_class(i == idx, "-selected")
+            return
+        if bid.startswith("wiz_cli_"):
+            cid = bid.removeprefix("wiz_cli_")
+            if cid in guides.CLIENT_PROFILES:
+                self.selected_client = cid
+                for c in guides.CLIENT_ORDER:
+                    self.query_one(f"#wiz_cli_{c}", Button).set_class(c == cid, "-selected")
+                self.query_one("#wiz_client_note", Static).update(
+                    rich_escape(guides.CLIENT_PROFILES[cid].tagline)
+                )
+            return
+        if bid == "create":
+            val = self.query_one("#setup_root", Input).value.strip()
+            self.dismiss((val, self.selected_client) if val else None)
         else:
             self.dismiss(None)
 
@@ -751,35 +870,88 @@ class KodiMediaTUI(App):
         overflow-y: auto;
     }
 
-    #guide_bar {
+    #client_bar {
+        height: 1;
+        margin-bottom: 1;
+        background: #0f172a;
+    }
+
+    #client_bar_label {
+        width: auto;
+        height: 1;
+        color: #64748b;
+        padding: 0 1;
+        content-align: left middle;
+    }
+
+    #client_bar Button {
+        height: 1;
+        min-height: 1;
+        min-width: 8;
+        width: auto;
+        border: none;
+        padding: 0 2;
+        margin-right: 1;
+        background: #1e293b;
+        color: #94a3b8;
+    }
+
+    #client_bar Button:hover {
+        background: #334155;
+        color: #f8fafc;
+    }
+
+    #client_bar Button.-client-active {
+        background: #0284c7;
+        color: #ffffff;
+        text-style: bold;
+    }
+
+    #guide_bar, #storage_bar {
         height: 1;
         margin-bottom: 1;
         background: #111827;
     }
 
-    #guide_bar Button {
+    #guide_bar Button, #storage_bar Button {
         height: 1;
         min-height: 1;
+        min-width: 8;
+        width: auto;
         border: none;
-        padding: 0 2;
+        padding: 0 1;
         margin-right: 1;
         background: #1e293b;
         color: #e2e8f0;
     }
 
-    #guide_bar Button:hover {
+    #guide_bar Button:hover, #storage_bar Button:hover {
         background: #334155;
         color: #f8fafc;
     }
 
-    #guide_bar Button.-guide-primary {
-        background: #0284c7;
-        color: #f8fafc;
+    #guide_bar Button.-guide-primary, #storage_bar Button.-guide-primary {
+        background: #059669;
+        color: #ffffff;
         text-style: bold;
     }
 
-    #guide_bar Button.-guide-primary:hover {
-        background: #0ea5e9;
+    #guide_bar Button.-guide-primary:hover, #storage_bar Button.-guide-primary:hover {
+        background: #10b981;
+    }
+
+    #storage_summary {
+        height: auto;
+        background: #090e1a;
+        border: round #1e293b;
+        padding: 0 1;
+        margin-bottom: 1;
+    }
+
+    #storage_table {
+        height: 1fr;
+        background: #090e1a;
+        border: none;
     }
 
     #library_bar {
@@ -875,6 +1047,8 @@ class KodiMediaTUI(App):
         self.worker: threading.Thread | None = None
         self.busy = False
         self._all_library_rows: list[tuple[str, str, str, str, str]] = []
+        cfg = cli.load_config(self.config_path)
+        self.selected_client = guides.normalize_client_id(cfg.get("preferred_client"))
 
     def _resolve_paths(self) -> dict[str, Any]:
         cfg = cli.load_config(self.config_path)
@@ -950,7 +1124,7 @@ class KodiMediaTUI(App):
             with Vertical(id="main_pane"):
                 with TabbedContent(id="tabs"):
                     with TabPane("Activity Log", id="tab_activity"):
-                        yield RichLog(id="log", wrap=True, highlight=False, markup=True)
+                        yield RichLog(id="log", wrap=True, highlight=False, markup=True, max_lines=1000)
                     with TabPane("Library", id="tab_library"):
                         with Horizontal(id="library_bar"):
                             yield Input(
@@ -959,16 +1133,31 @@ class KodiMediaTUI(App):
                             )
                             yield Static("", id="lib_count")
                         yield DataTable(id="library_table", zebra_stripes=True)
+                    with TabPane("Storage", id="tab_storage"):
+                        yield Static("", id="storage_summary")
+                        with Horizontal(id="storage_bar"):
+                            yield Button("✦ Clean Orphans", id="st_clean", classes="-guide-primary")
+                            yield Button("⌫ Prune Cache", id="st_prune")
+                            yield Button("▶ Self-Test", id="st_selftest")
+                            yield Button("↗ Open Folder", id="st_reveal")
+                        yield DataTable(id="storage_table", zebra_stripes=True)
                     with TabPane("Hook Log", id="tab_hook"):
-                        yield RichLog(id="hook_log_view", wrap=True, highlight=False, markup=True)
+                        yield RichLog(id="hook_log_view", wrap=True, highlight=False, markup=True, max_lines=1000)
                     with TabPane("Setup Guide", id="tab_guide"):
+                        with Horizontal(id="client_bar"):
+                            yield Static("Client:", id="client_bar_label")
+                            for cid in guides.CLIENT_ORDER:
+                                prof = guides.CLIENT_PROFILES[cid]
+                                cls = "-client-active" if cid == self.selected_client else ""
+                                yield Button(prof.short_label, id=f"client_{cid}", classes=cls)
                         with Horizontal(id="guide_bar"):
-                            yield Button("⚙ Pick SSD", id="guide_setup", classes="-guide-primary")
+                            yield Button("⚙ Setup Wizard", id="guide_setup", classes="-guide-primary")
+                            yield Button("⎘ Copy Hook", id="guide_copy")
+                            yield Button("▶ Self-Test", id="guide_selftest")
                             if sys.platform == "darwin":
                                 yield Button("⚡ Auto-Sync", id="guide_agent")
-                            yield Button("⎘ Copy Hook" if os.name != "nt" else "⎘ Copy qBit Cmd", id="guide_copy")
-                            yield Button("⇣ Add to PATH", id="guide_path")
-                        yield RichLog(id="guide_view", wrap=True, highlight=False, markup=True, auto_scroll=False)
+                            yield Button("⇣ PATH", id="guide_path")
+                        yield RichLog(id="guide_view", wrap=True, highlight=False, markup=True, auto_scroll=False, max_lines=1000)
 
         yield Footer()
 
@@ -977,9 +1166,14 @@ class KodiMediaTUI(App):
         table.add_columns("Type", "File", "Size", "Status")
         table.cursor_type = "row"
 
+        st_table = self.query_one("#storage_table", DataTable)
+        st_table.add_columns("Type", "Title", "Size", "Files", "Age", "Status")
+        st_table.cursor_type = "row"
+
         self._append_log(f"[bold #38bdf8]Kodi Media Organizer[/] [#64748b]— {platform_label()} Hardlink Manager[/]")
         self._append_log("[#64748b]Press [bold #cbd5e1]1[/] to organize & clean, [bold #cbd5e1]4[/] to setup your drive, or [bold #cbd5e1]8[/] for the Setup Guide.[/]")
         self._refresh_dashboard()
+        self._render_storage_tab()
         self._load_hook_log()
         self._render_setup_guide()
         if not self._resolve_paths()["kodi_root"]:
@@ -1097,85 +1291,101 @@ class KodiMediaTUI(App):
         for line in lines[-120:]:
             view.write(_style_log_line(line))
 
+    def _render_storage_tab(self) -> None:
+        info = self._resolve_paths()
+        summary = self.query_one("#storage_summary", Static)
+        table = self.query_one("#storage_table", DataTable)
+        table.clear()
+
+        if not info["kodi_root"]:
+            summary.update(
+                "[#fbbf24]No storage configured yet.[/] Open [bold #38bdf8]Setup Guide (8)[/] or press [bold #38bdf8]4[/] "
+                "to pick an External SSD or Local Disk."
+            )
+            return
+
+        rep = storage.analyze_storage(
+            info["kodi_root"],
+            info["movies_dest"],
+            info["tv_dest"],
+            info["downloads_dir"],
+        )
+        lines: list[str] = []
+        if rep.disk:
+            bar = _render_usage_bar(rep.disk.pct_used, width=26)
+            free_c = "#f87171" if rep.disk.pct_free < 5.0 else ("#fbbf24" if rep.disk.pct_free < 15.0 else "#34d399")
+            lines.append(
+                f"{bar}  [bold {free_c}]{_format_bytes(rep.disk.free)} free[/] "
+                f"[#64748b]of {_format_bytes(rep.disk.total)} ({rep.disk.pct_free:.0f}% free)[/]"
+            )
+            lines.append(
+                f"[#94a3b8]Fits[/] [bold #f8fafc]~{rep.est_1080p_fit}×1080p[/] [#475569]│[/] "
+                f"[bold #f8fafc]~{rep.est_4k_fit}×4K[/] [#475569]│[/] "
+                f"[#94a3b8]Saved[/] [bold #38bdf8]{_format_bytes(rep.saved_bytes)}[/] "
+                f"[#64748b]({_format_bytes(rep.without_hardlinks_bytes)} w/o links)[/]"
+            )
+        if rep.duplicates:
+            dup_wasted = sum(w for _, _, w in rep.duplicates)
+            lines.append(
+                f"[bold #fbbf24]▲ {len(rep.duplicates)} duplicate release(s) in Downloads/[/] "
+                f"[#94a3b8](~{_format_bytes(dup_wasted)} reclaimable)[/]"
+            )
+        elif rep.orphan_files:
+            lines.append(
+                f"[#fbbf24]● {rep.orphan_files} orphaned link(s) pending — click ✦ Clean Orphans to sweep.[/]"
+            )
+        else:
+            lines.append("[#34d399]✓ Zero duplicate releases · 0 bytes duplicated by Kodi library[/]")
+
+        summary.update("\n".join(lines))
+
+        for t in rep.titles:
+            kind_badge = "[#38bdf8]Movie[/]" if t.kind == "Movie" else "[#a78bfa]TV[/]"
+            age = f"{t.age_days:.0f}d" if t.age_days >= 1.0 else "<1d"
+            if t.orphans:
+                status = f"[bold #f87171]● Orphan ({t.orphans})[/]"
+            elif t.duplicate_copies > 1:
+                status = f"[bold #fbbf24]▲ {t.duplicate_copies}x Dup[/]"
+            elif t.hardlinked:
+                status = "[#34d399]● 0B Link[/]"
+            else:
+                status = "[#94a3b8]● Linked[/]"
+            table.add_row(
+                kind_badge,
+                rich_escape(t.title),
+                _format_bytes(t.total_bytes),
+                str(t.file_count),
+                age,
+                status,
+            )
+
     def _render_setup_guide(self) -> None:
         view = self.query_one("#guide_view", RichLog)
         view.clear()
-        is_win = os.name == "nt"
-        default_base = Path(r"D:\Media") if is_win else Path("/Volumes/MediaDrive")
-        fs_name = "NTFS" if is_win else "APFS"
-        qbit_menu = "Tools → Options → Downloads" if is_win else "Settings (⌘,) → Downloads"
-        install_cmd = (
-            "irm https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.ps1 | iex"
-            if is_win
-            else "curl -LsSf https://raw.githubusercontent.com/t0ry003/kodi-media-organizer-app/main/install.sh | sh"
-        )
-        perm_note = (
-            "Note: Keep Downloads and Kodi on the same NTFS drive letter so hardlinks use 0 extra bytes."
-            if is_win
-            else "Note: Click Allow if macOS asks qBittorrent for Removable Volumes access."
-        )
-
         info = self._resolve_paths()
         kodi_root: Path | None = info["kodi_root"]
-        downloads_dir = info["downloads_dir"] or (default_base / "Downloads")
-        movies_dest = info["movies_dest"] or (default_base / "Kodi" / "Movies")
-        tv_dest = info["tv_dest"] or (default_base / "Kodi" / "TV Shows")
-        eff_kodi = kodi_root or (default_base / "Kodi")
-
         ssd_ok = bool(kodi_root) and not unmounted_volumes([kodi_root], info["volume"])
         path_ok = _is_on_path("kodi-tui") and _is_on_path("kodi-organize")
-        cmd = _qbit_command(eff_kodi)
+        targets, advice = discover_storage_targets()
 
-        s1 = "[bold #34d399]✓ DONE[/]" if ssd_ok else "[bold #fbbf24]○ TODO[/]"
-        s2 = "[bold #34d399]✓ DONE[/]" if path_ok else "[bold #fbbf24]○ OPTIONAL[/]"
+        for cid in guides.CLIENT_ORDER:
+            try:
+                self.query_one(f"#client_{cid}", Button).set_class(cid == self.selected_client, "-client-active")
+            except Exception:
+                pass
 
-        lines = [
-            f"[bold #38bdf8]Step 1 — Pick Your {fs_name} External M.2 SSD[/]  " + s1,
-            f"  [#cbd5e1]Click [bold #f8fafc]⚙ Pick SSD[/] above (or press [bold #38bdf8]4[/]) to create Downloads/ & Kodi/ on one {fs_name} drive.[/]",
-            f"  [#64748b]Current Kodi root:[/] [#e2e8f0]{rich_escape(str(kodi_root or 'Not configured yet'))}[/]",
-            "",
-            "[bold #38bdf8]Step 2 — Add 'kodi-tui' to Your Terminal PATH[/]  " + s2,
-            "  [#cbd5e1]Click [bold #f8fafc]⇣ Add to PATH[/] above so you can launch [bold #f8fafc]kodi-tui[/] from any terminal.[/]",
-            f"  [#64748b]One-line install:[/] [#94a3b8]{rich_escape(install_cmd)}[/]",
-            "",
-        ]
-        if is_win:
-            lines.extend([
-                "[bold #38bdf8]Step 3 — Connect qBittorrent (Zero-Intervention Auto-Hook)[/]",
-                f"  [#cbd5e1]1. Open [bold #f8fafc]qBittorrent → {qbit_menu}[/][/]",
-                f"  [#cbd5e1]2. Set [bold #f8fafc]Default Save Path[/] to:[/] [#38bdf8]{rich_escape(str(downloads_dir))}[/]",
-                "  [#cbd5e1]3. Tick [bold #f8fafc]Run external program → Run on torrent finished[/][/]",
-                "  [#cbd5e1]4. Click [bold #f8fafc]⎘ Copy qBit Cmd[/] (or press [bold #38bdf8]7[/]) and paste this exact command:[/]",
-                f"  [bold #34d399]{rich_escape(cmd)}[/]",
-                f"  [#64748b]{rich_escape(perm_note)}[/]",
-            ])
-        else:
-            exe = _kodi_organize_executable()
-            tr_hook = write_transmission_hook(exe, eff_kodi)
-            dl_hook = write_deluge_hook(exe, eff_kodi)
-            agent_ok = launchagent_plist_path().exists()
-            s3_agent = "[bold #34d399]✓ ACTIVE[/]" if agent_ok else "[bold #fbbf24]○ CLICK ⚡ AUTO-SYNC[/]"
-            lines.extend([
-                "[bold #38bdf8]Step 3A — Transmission (Native macOS Client — Recommended)[/]",
-                f"  [#cbd5e1]1. Set [bold #f8fafc]Default download location[/] to:[/] [#38bdf8]{rich_escape(str(downloads_dir))}[/]",
-                "  [#cbd5e1]2. Open [bold #f8fafc]Transmission → Settings → Transfers → Management[/][/]",
-                "  [#cbd5e1]3. Tick [bold #f8fafc]Call script when torrent completes[/] and pick this auto-generated script:[/]",
-                f"  [bold #34d399]{rich_escape(str(tr_hook))}[/]",
-                f"  [#64748b]Deluge Execute plugin script:[/] [#94a3b8]{rich_escape(str(dl_hook))}[/]",
-                "",
-                "[bold #38bdf8]Step 3B — macOS Auto-Sync on SSD Plug-In & Any Client[/]  " + s3_agent,
-                "  [#cbd5e1]Click [bold #f8fafc]⚡ Auto-Sync[/] above to install a native macOS LaunchAgent ([bold #e2e8f0]StartOnMount + WatchPaths[/]).[/]",
-                "  [#64748b]Works with ANY client (Transmission, Deluge, qBittorrent, Folx) & auto-syncs when you plug in your M.2 SSD![/]",
-                f"  [#64748b]qBittorrent command (if used):[/] [#94a3b8]{rich_escape(cmd)}[/]",
-            ])
-
-        lines.extend([
-            "",
-            "[bold #38bdf8]Step 4 — Add Video Sources in Kodi (FileList.io Seeding Safe)[/]",
-            f"  [#cbd5e1]• Movies:   [/][#e2e8f0]{rich_escape(str(movies_dest))}[/]  [#64748b](Set content → Movies)[/]",
-            f"  [#cbd5e1]• TV Shows: [/][#e2e8f0]{rich_escape(str(tv_dest))}[/]  [#64748b](Set content → TV shows)[/]",
-            "  [#64748b]Downloads/ is never modified (FileList Hit & Run safe), 0 B duplicated, old links auto-cleaned.[/]",
-        ])
+        lines = guides.render_setup_guide_lines(
+            client_id=self.selected_client,
+            exe=_kodi_organize_executable(),
+            kodi_root=kodi_root,
+            downloads_dir=info["downloads_dir"],
+            movies_dest=info["movies_dest"],
+            tv_dest=info["tv_dest"],
+            storage_targets=targets,
+            storage_advice=advice,
+            ssd_ok=ssd_ok,
+            path_ok=path_ok,
+        )
         for line in lines:
             view.write(line)
 
@@ -1184,6 +1394,8 @@ class KodiMediaTUI(App):
             self._load_hook_log()
         elif event.pane.id == "tab_library":
             self._refresh_dashboard()
+        elif event.pane.id == "tab_storage":
+            self._render_storage_tab()
         elif event.pane.id == "tab_guide":
             self._render_setup_guide()
 
@@ -1243,12 +1455,17 @@ class KodiMediaTUI(App):
             if msg == "__DONE__":
                 self._set_busy(False, "Ready")
                 self._refresh_dashboard()
+                self._render_storage_tab()
                 self._render_setup_guide()
                 self._append_log("[#475569]━━━ Done ━━━[/]")
             elif msg:
                 self._append_log(msg)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid.startswith("client_"):
+            self.action_select_client(bid.removeprefix("client_"))
+            return
         actions = {
             "run_all": self.action_run_all,
             "cleanup": self.action_cleanup,
@@ -1260,11 +1477,66 @@ class KodiMediaTUI(App):
             "guide_setup": self.action_setup,
             "guide_agent": self.action_install_launchagent,
             "guide_copy": self.action_copy_qbit,
+            "guide_selftest": self.action_self_test,
             "guide_path": self.action_install_path,
+            "st_clean": self.action_cleanup,
+            "st_prune": self.action_prune_cache,
+            "st_selftest": self.action_self_test,
+            "st_reveal": self.action_reveal_folder,
         }
-        action = actions.get(event.button.id or "")
+        action = actions.get(bid)
         if action:
             action()
+
+    def action_select_client(self, client_id: str) -> None:
+        cid = guides.normalize_client_id(client_id)
+        self.selected_client = cid
+        info = self._resolve_paths()
+        if info["kodi_root"]:
+            # Persist preferred_client into config.toml seamlessly
+            try:
+                initialize_workspace(
+                    info["kodi_root"].parent,
+                    config_path=self.config_path,
+                    preferred_client=cid,
+                )
+            except OSError:
+                pass
+        self._render_setup_guide()
+        prof = guides.CLIENT_PROFILES[cid]
+        self.notify(f"Setup guide switched to {prof.label}", title="Client Selected")
+
+    def action_self_test(self) -> None:
+        info = self._require_configured()
+        if not info:
+            return
+
+        def task() -> None:
+            ok, lines = simulate_self_test(info["kodi_root"])
+            for line in lines:
+                print(line)
+            if not ok:
+                print("[FAIL] One or more self-test checks failed.")
+
+        self._run_task("Live Hardlink & Parser Self-Test", task)
+
+    def action_prune_cache(self) -> None:
+        removed, freed = storage.prune_caches()
+        if removed:
+            msg = f"Pruned {removed} old cache/log file(s) ({_format_bytes(freed)} freed)"
+        else:
+            msg = "Caches & logs are already spotless (0 bytes to prune)"
+        self.notify(msg, title="Cache Pruned")
+        self._append_log(f"[#34d399][OK] {rich_escape(msg)}[/]")
+        self._render_storage_tab()
+
+    def action_reveal_folder(self) -> None:
+        info = self._resolve_paths()
+        target = info["kodi_root"].parent if info["kodi_root"] else Path.home()
+        if reveal_in_file_manager(target):
+            self.notify(f"Opened {target}", title="File Manager")
+        else:
+            self.notify(f"Path: {target}", title="Workspace Path")
 
     def action_install_launchagent(self) -> None:
         info = self._resolve_paths()
@@ -1381,34 +1653,39 @@ class KodiMediaTUI(App):
     def action_setup(self) -> None:
         info = self._resolve_paths()
         default_root = str(info["kodi_root"].parent) if info["kodi_root"] else _detect_default_drive()
-        self.push_screen(SetupScreen(default_root), self._on_setup_result)
+        self.push_screen(SetupScreen(default_root, self.selected_client), self._on_setup_result)
 
-    def _on_setup_result(self, selected_root: str | None) -> None:
-        if not selected_root:
+    def _on_setup_result(self, result: tuple[str, str] | str | None) -> None:
+        if not result:
             self._append_log("[#64748b]Setup cancelled.[/]")
             return
+        if isinstance(result, tuple):
+            selected_root, selected_client = result
+        else:
+            selected_root, selected_client = result, self.selected_client
+        self.selected_client = guides.normalize_client_id(selected_client)
 
         def task() -> None:
-            paths = initialize_workspace(Path(selected_root), config_path=self.config_path)
+            paths = initialize_workspace(
+                Path(selected_root),
+                config_path=self.config_path,
+                preferred_client=self.selected_client,
+            )
             print("[OK] Workspace ready:")
             for key in ("downloads_dir", "movies_dest", "tv_dest", "config_path"):
                 print(f"  {key}: {paths[key]}")
-            if os.name != "nt" and "transmission_hook" in paths:
-                tr_hook = str(paths["transmission_hook"])
-                copied = _copy_to_clipboard(tr_hook)
-                print("\nTransmission hook (Settings -> Transfers -> Management -> Call script):")
-                print(f"  {tr_hook}")
-                print(f"Deluge hook (Execute plugin): {paths['deluge_hook']}")
-                print("Tip: Open Setup Guide (press 8) and click ⚡ Auto-Sync for automatic SSD plug-in sync!")
-                if copied:
-                    print("\n[OK] Copied Transmission hook path to clipboard!")
-            else:
-                cmd = _qbit_command(paths["kodi_root"])
-                copied = _copy_to_clipboard(cmd)
-                print("\nqBittorrent command (Settings -> Downloads -> Run on torrent finished):")
-                print(f"  {cmd}")
-                if copied:
-                    print("\n[OK] Copied qBittorrent command to clipboard!")
+            payload, label = guides.copy_payload_for_client(
+                self.selected_client,
+                _kodi_organize_executable(),
+                paths["kodi_root"],
+            )
+            copied = _copy_to_clipboard(payload)
+            print(f"\nSelected client: {guides.CLIENT_PROFILES[self.selected_client].label}")
+            print(f"{label}:")
+            print(f"  {payload}")
+            if copied:
+                print(f"\n[OK] Copied {label} to clipboard!")
+            print("Tip: Open Setup Guide (press 8) for exact step-by-step instructions.")
 
         self._run_task(f"Setup Workspace ({selected_root})", task)
 
@@ -1437,19 +1714,17 @@ class KodiMediaTUI(App):
 
     def action_copy_qbit(self) -> None:
         info = self._resolve_paths()
-        kodi_root = info["kodi_root"] or Path(r"D:\Media\Kodi" if os.name == "nt" else "/Volumes/MediaDrive/Kodi")
-        if os.name != "nt":
-            tr_hook = write_transmission_hook(_kodi_organize_executable(), kodi_root)
-            to_copy = str(tr_hook)
-            label = "Transmission hook script path"
-        else:
-            to_copy = _qbit_command(kodi_root)
-            label = "qBittorrent command"
+        kodi_root = info["kodi_root"] or Path(r"D:\Media\Kodi" if os.name == "nt" else str(Path.home() / "Media" / "Kodi"))
+        to_copy, label = guides.copy_payload_for_client(
+            self.selected_client,
+            _kodi_organize_executable(),
+            kodi_root,
+        )
         if _copy_to_clipboard(to_copy):
             if info["kodi_root"]:
                 self.notify(f"Copied {label} to clipboard!", title="Copied")
             else:
-                self.notify(f"Copied template {label} (pick your SSD via [4] to personalize)", title="Copied")
+                self.notify(f"Copied template {label} (run Setup [4] to personalize)", title="Copied")
         self._append_log(f"[bold #38bdf8]{label}:[/]\n  {rich_escape(to_copy)}")
 
     def action_clear_log(self) -> None:

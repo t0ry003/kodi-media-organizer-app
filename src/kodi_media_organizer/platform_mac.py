@@ -343,8 +343,22 @@ def wait_for_settle(content_path: Path, timeout: float = 5.0, poll: float = 0.25
     return content_path.exists()
 
 
-def volume_fstype(volume: Path) -> str | None:
+_FSTYPE_CACHE: dict[str, tuple[float, str | None]] = {}
+_FSTYPE_CACHE_TTL = 30.0
+SMALL_INTERNAL_THRESHOLD_BYTES = 520 * 1024**3  # <= 512 GB internal SSDs -> recommend external SSD
+HARDLINK_FRIENDLY_FS = frozenset({"apfs", "ntfs", "refs", "ext4", "btrfs", "xfs", "zfs", "hfs"})
+
+
+def volume_fstype(volume: Path, *, use_cache: bool = True) -> str | None:
     """Return the filesystem type (e.g. ``apfs``, ``ntfs``, ``exfat``) of a mounted volume."""
+    key = os.path.abspath(volume)
+    now = time.monotonic()
+    if use_cache and key in _FSTYPE_CACHE:
+        ts, cached = _FSTYPE_CACHE[key]
+        if now - ts < _FSTYPE_CACHE_TTL:
+            return cached
+
+    result: str | None = None
     if os.name == "nt":
         try:
             import ctypes
@@ -356,20 +370,245 @@ def volume_fstype(volume: Path) -> str | None:
             ok = ctypes.windll.kernel32.GetVolumeInformationW(
                 root_str, None, 0, None, None, None, fs_buf, len(fs_buf)
             )
-            return fs_buf.value.strip().lower() if ok and fs_buf.value else None
+            result = fs_buf.value.strip().lower() if ok and fs_buf.value else None
         except Exception:
-            return None
+            result = None
+    else:
+        try:
+            out = subprocess.run(["mount"], capture_output=True, text=True, check=False, timeout=5).stdout
+        except OSError:
+            out = ""
+        pattern = re.compile(r" on " + re.escape(key) + r" \(([^,\)]+)")
+        for line in out.splitlines():
+            m = pattern.search(line)
+            if m:
+                result = m.group(1).strip().lower()
+                break
+
+    _FSTYPE_CACHE[key] = (now, result)
+    return result
+
+
+def mounted_external_volumes() -> list[Path]:
+    """Return mounted external drives (``/Volumes/*`` on macOS, ``D:\\..Z:\\`` on Windows)."""
+    found: list[Path] = []
+    if os.name == "nt":
+        for letter in "DEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:\\")
+            if drive.exists():
+                found.append(drive)
+        return found
+    volumes = Path("/Volumes")
+    if volumes.is_dir():
+        try:
+            entries = sorted(volumes.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.name.startswith(".") or entry.is_symlink():
+                continue
+            if entry.name in ("Macintosh HD", "Recovery", "Preboot", "VM", "Data"):
+                continue
+            if os.path.ismount(entry):
+                found.append(entry)
+    return found
+
+
+@dataclass(frozen=True)
+class StorageTarget:
+    """One selectable workspace location (either an external SSD or local internal storage)."""
+    label: str
+    path: Path
+    kind: str  # "external" | "local"
+    fstype: str
+    total_bytes: int
+    free_bytes: int
+    hardlink_ready: bool
+    recommended: bool = False
+    reason: str = ""
+
+    @property
+    def pct_free(self) -> float:
+        return (self.free_bytes / self.total_bytes * 100.0) if self.total_bytes > 0 else 0.0
+
+    @property
+    def is_small_drive(self) -> bool:
+        return 0 < self.total_bytes <= SMALL_INTERNAL_THRESHOLD_BYTES
+
+
+def discover_storage_targets() -> tuple[list[StorageTarget], str]:
+    """Discover mounted external SSDs + local storage and return ``(targets, advice_headline)``.
+
+    Applies the smart <=500 GB storage rule: if the internal system drive is <= 512 GB,
+    recommends storing both seeding downloads and Kodi links on an external APFS/NTFS SSD
+    while still allowing the user to pick Local storage.
+    """
+    home = Path.home()
+    local_root = home / "Media"
+    local_usage = disk_usage_info(home)
+    local_total = local_usage.total if local_usage else 0
+    local_free = local_usage.free if local_usage else 0
+    local_small = 0 < local_total <= SMALL_INTERNAL_THRESHOLD_BYTES
+    local_vol = volume_root(home) if os.name == "nt" else Path("/")
+    local_fs = (volume_fstype(local_vol) if local_vol else None) or ("ntfs" if os.name == "nt" else "apfs")
+
+    externals: list[StorageTarget] = []
+    for vol in mounted_external_volumes():
+        u = disk_usage_info(vol)
+        if u is None or u.total <= 0:
+            continue
+        fs = (volume_fstype(vol) or "mounted").lower()
+        hl_ok = fs in HARDLINK_FRIENDLY_FS or fs == "mounted"
+        target_path = (vol / "Media") if os.name == "nt" else vol
+        label = vol.name or str(vol).rstrip("\\")
+        externals.append(
+            StorageTarget(
+                label=label,
+                path=target_path,
+                kind="external",
+                fstype=fs,
+                total_bytes=u.total,
+                free_bytes=u.free,
+                hardlink_ready=hl_ok,
+            )
+        )
+
+    # Sort external drives: hardlink-ready first, then most free space.
+    externals.sort(key=lambda t: (not t.hardlink_ready, -t.free_bytes))
+
+    targets: list[StorageTarget] = []
+    if local_small:
+        if externals:
+            best = externals[0]
+            best_reason = (
+                f"Internal disk is {format_bytes(local_total)} (≤ 500 GB) — keep seeding & Kodi on this external SSD"
+                if best.hardlink_ready
+                else f"External drive detected ({best.fstype.upper()} — format as APFS/NTFS for 0B hardlinks)"
+            )
+            targets.append(
+                StorageTarget(
+                    label=best.label,
+                    path=best.path,
+                    kind="external",
+                    fstype=best.fstype,
+                    total_bytes=best.total_bytes,
+                    free_bytes=best.free_bytes,
+                    hardlink_ready=best.hardlink_ready,
+                    recommended=True,
+                    reason=best_reason,
+                )
+            )
+            targets.extend(externals[1:])
+            targets.append(
+                StorageTarget(
+                    label="Local Disk (~/Media)",
+                    path=local_root,
+                    kind="local",
+                    fstype=local_fs,
+                    total_bytes=local_total,
+                    free_bytes=local_free,
+                    hardlink_ready=True,
+                    recommended=False,
+                    reason=f"Compact internal disk ({format_bytes(local_free)} free) — works great for lighter 1080p libraries",
+                )
+            )
+            advice = (
+                f"Your internal drive is {format_bytes(local_total)} (≤ 500 GB). "
+                f"Recommended: store seeding + Kodi links on external SSD '{best.label}' ({format_bytes(best.free_bytes)} free)."
+            )
+        else:
+            targets.append(
+                StorageTarget(
+                    label="Local Disk (~/Media)",
+                    path=local_root,
+                    kind="local",
+                    fstype=local_fs,
+                    total_bytes=local_total,
+                    free_bytes=local_free,
+                    hardlink_ready=True,
+                    recommended=True,
+                    reason="No external SSD plugged in right now — works immediately with 0B hardlinks",
+                )
+            )
+            advice = (
+                f"Your internal drive is {format_bytes(local_total)} (≤ 500 GB) and no external SSD is plugged in. "
+                "Plug in your external M.2 SSD (recommended for seeding!) or start right away on Local Disk."
+            )
+    else:
+        # Spacious internal drive (> 512 GB): recommend external if larger/mounted, else local.
+        if externals and externals[0].hardlink_ready:
+            best = externals[0]
+            targets.append(
+                StorageTarget(
+                    label=best.label,
+                    path=best.path,
+                    kind="external",
+                    fstype=best.fstype,
+                    total_bytes=best.total_bytes,
+                    free_bytes=best.free_bytes,
+                    hardlink_ready=best.hardlink_ready,
+                    recommended=True,
+                    reason=f"Dedicated external SSD ({format_bytes(best.free_bytes)} free, 0B hardlinks)",
+                )
+            )
+            targets.extend(externals[1:])
+            targets.append(
+                StorageTarget(
+                    label="Local Disk (~/Media)",
+                    path=local_root,
+                    kind="local",
+                    fstype=local_fs,
+                    total_bytes=local_total,
+                    free_bytes=local_free,
+                    hardlink_ready=True,
+                    recommended=False,
+                    reason=f"Spacious internal drive ({format_bytes(local_free)} free) — zero external cables needed",
+                )
+            )
+            advice = (
+                f"Both External SSD ('{best.label}', {format_bytes(best.free_bytes)} free) and Local Disk "
+                f"({format_bytes(local_free)} free) support zero-space hardlinks."
+            )
+        else:
+            targets.append(
+                StorageTarget(
+                    label="Local Disk (~/Media)",
+                    path=local_root,
+                    kind="local",
+                    fstype=local_fs,
+                    total_bytes=local_total,
+                    free_bytes=local_free,
+                    hardlink_ready=True,
+                    recommended=True,
+                    reason=f"Spacious internal drive ({format_bytes(local_free)} free, 0B hardlinks)",
+                )
+            )
+            targets.extend(externals)
+            advice = (
+                f"Local Disk has {format_bytes(local_free)} free and supports zero-space hardlinks. "
+                "You can also plug in an external APFS/NTFS SSD anytime."
+            )
+
+    return targets, advice
+
+
+def reveal_in_file_manager(path: Path) -> bool:
+    """Open Finder (macOS) or Explorer (Windows) highlighting ``path``."""
+    target = Path(path).expanduser()
     try:
-        out = subprocess.run(["mount"], capture_output=True, text=True, check=False, timeout=5).stdout
+        if sys.platform == "darwin":
+            flag = ["-R", str(target)] if target.exists() else [str(target.parent)]
+            subprocess.Popen(["open", *flag])
+            return True
+        if os.name == "nt":
+            if target.exists():
+                subprocess.Popen(["explorer", f"/select,{target}"])
+            else:
+                subprocess.Popen(["explorer", str(target.parent)])
+            return True
     except OSError:
-        return None
-    target = os.path.abspath(volume)
-    pattern = re.compile(r" on " + re.escape(target) + r" \(([^,\)]+)")
-    for line in out.splitlines():
-        m = pattern.search(line)
-        if m:
-            return m.group(1).strip().lower()
-    return None
+        pass
+    return False
 
 
 def notify_macos(title: str, message: str) -> None:

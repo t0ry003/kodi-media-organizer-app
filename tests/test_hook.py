@@ -637,3 +637,84 @@ def test_unmounted_queues_pending_and_sync_all_drains_it(drive, monkeypatch):
     assert_hardlinked(m1, drive.movies / "Heat (1995)" / "Heat (1995).mkv")
     assert_hardlinked(m2, drive.movies / "Alien (1979)" / "Alien (1979).mkv")
 
+
+def test_storage_report_duplicates_and_self_test_cli(drive, capsys):
+    # Create two releases of the same movie (1080p + 2160p) to verify duplicate audit
+    drive.make("Dune.Part.Two.2024.1080p.WEB-DL-PlayWEB/Dune.Part.Two.2024.1080p.mkv", content=b"a" * 2048)
+    drive.make("Dune.Part.Two.2024.2160p.REMUX-PlayBD/Dune.Part.Two.2024.2160p.mkv", content=b"b" * 8192)
+    assert cli.main([
+        "--sync-all",
+        "--downloads-dir", str(drive.downloads),
+        "--kodi-root", str(drive.kodi),
+        "--no-metadata", "--no-log-file", "--lock-file", str(drive.lock),
+    ]) == 0
+
+    rc = cli.main([
+        "--storage-report",
+        "--downloads-dir", str(drive.downloads),
+        "--kodi-root", str(drive.kodi),
+        "--no-log-file",
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Duplicate releases detected" in out
+    assert "Dune Part Two (2024)" in out
+    assert "Hardlink savings:" in out
+
+    # Live --self-test runs cleanly and leaves zero sandbox files behind
+    rc2 = cli.main(["--self-test", "--kodi-root", str(drive.kodi), "--no-log-file"])
+    assert rc2 == 0
+    out2 = capsys.readouterr().out
+    assert "[OK] Movie + RO subtitle linked" in out2
+    assert "[OK] Auto-cleanup removed deleted movie links" in out2
+    assert not list(drive.kodi.glob(".kmo-selftest-*"))
+
+
+def test_storage_advisor_recommends_external_for_small_internal_drive(monkeypatch):
+    from kodi_media_organizer import platform_mac as pm
+
+    ext_vol = Path("E:\\") if os.name == "nt" else Path("/Volumes/FastNVMe")
+    monkeypatch.setattr(pm, "mounted_external_volumes", lambda: [ext_vol])
+
+    def fake_usage(p):
+        if str(p).startswith(str(ext_vol)):
+            return pm.DiskUsage(total=2 * 1024**4, used=400 * 1024**3, free=1600 * 1024**3)
+        # Simulate a 256 GB MacBook / laptop (<= 500 GB)
+        return pm.DiskUsage(total=256 * 1024**3, used=180 * 1024**3, free=76 * 1024**3)
+
+    monkeypatch.setattr(pm, "disk_usage_info", fake_usage)
+    monkeypatch.setattr(pm, "volume_fstype", lambda v, use_cache=True: "ntfs" if os.name == "nt" else "apfs")
+
+    targets, advice = pm.discover_storage_targets()
+    assert len(targets) == 2
+    assert targets[0].kind == "external"
+    assert targets[0].recommended is True
+    assert targets[1].kind == "local"
+    assert targets[1].recommended is False
+    assert "≤ 500 GB" in advice
+
+
+def test_all_client_guides_render_valid_rich_markup(tmp_path):
+    from rich.text import Text
+    from kodi_media_organizer import guides
+
+    exe = tmp_path / "kodi-organize"
+    kodi = tmp_path / "Media" / "Kodi"
+    for cid in guides.CLIENT_ORDER:
+        lines = guides.render_setup_guide_lines(
+            client_id=cid,
+            exe=exe,
+            kodi_root=kodi,
+            downloads_dir=tmp_path / "Media" / "Downloads",
+            movies_dest=kodi / "Movies",
+            tv_dest=kodi / "TV Shows",
+            storage_targets=[],
+            storage_advice="Test storage advice",
+            ssd_ok=True,
+            path_ok=True,
+        )
+        assert lines
+        for line in lines:
+            # Raises MarkupError if any Rich tag is unbalanced
+            Text.from_markup(line)
+

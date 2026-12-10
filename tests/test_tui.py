@@ -165,3 +165,49 @@ def test_tui_library_live_search_filter_and_ssd_space(drive, tmp_path):
             assert table.row_count == 2
 
     asyncio.run(run())
+
+
+def test_tui_interactive_guide_client_switcher_storage_tab_and_wizard(drive, tmp_path):
+    cfg_path = tmp_path / "config.toml"
+    initialize_workspace(drive.root, config_path=cfg_path, preferred_client="transmission")
+    drive.make("Heat.1995.1080p.mkv", content=b"x" * 4096)
+    scan_downloads_folder(drive.downloads, OrganizerConfig(drive.movies, drive.tv, fetch_metadata=False))
+
+    async def run():
+        from textual.widgets import DataTable, Static
+
+        app = KodiMediaTUI(config_path=cfg_path)
+        async with app.run_test(size=(120, 42)) as pilot:
+            await pilot.pause()
+
+            # 1. Storage tab renders telemetry bar + top space consumers table
+            app.query_one("#tabs").active = "tab_storage"
+            await pilot.pause()
+            st_table = app.query_one("#storage_table", DataTable)
+            assert st_table.row_count == 1
+            st_summary = str(app.query_one("#storage_summary", Static).render())
+            assert "1080p" in st_summary and "Saved" in st_summary
+
+            # 2. Setup Guide interactive client menu switches & persists client choice
+            app.query_one("#tabs").active = "tab_guide"
+            await pilot.pause()
+            assert app.selected_client == "transmission"
+            await pilot.click("#client_qbittorrent")
+            await pilot.pause()
+            assert app.selected_client == "qbittorrent"
+            parsed = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+            assert parsed["preferred_client"] == "qbittorrent"
+
+            await pilot.click("#client_autosync")
+            await pilot.pause()
+            assert app.selected_client == "autosync"
+
+            # 3. Guided Setup Wizard modal opens and dismisses cleanly
+            await pilot.click("#guide_setup")
+            await pilot.pause()
+            assert len(app.screen_stack) == 2
+            await pilot.press("escape")
+            await pilot.pause()
+            assert len(app.screen_stack) == 1
+
+    asyncio.run(run())
