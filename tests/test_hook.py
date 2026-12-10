@@ -436,3 +436,204 @@ def test_kodi_rpc_triggers_scan_and_clean(drive, monkeypatch):
     assert cli.main(drive.args(new, "--kodi-rpc-url", "http://127.0.0.1:8080/jsonrpc")) == 0
     assert calls == ["VideoLibrary.Scan", "VideoLibrary.Clean"]
 
+
+def test_bdmv_bluray_selects_largest_main_feature(drive):
+    root = "Oppenheimer.2023.2160p.UHD.BluRay.HEVC.TrueHD.7.1-PlayBD"
+    menu = drive.make(f"{root}/BDMV/STREAM/00000.m2ts", content=b"menu" * 10)
+    main = drive.make(f"{root}/BDMV/STREAM/00001.m2ts", content=b"mainfeature" * 500)
+    drive.make(f"{root}/BDMV/CLIPINF/00001.clpi", content=b"clipinf")
+    drive.make(f"{root}/CERTIFICATE/id.bdmv", content=b"cert")
+
+    assert cli.main(drive.args(drive.downloads / root)) == 0
+    dst = drive.movies / "Oppenheimer (2023)" / "Oppenheimer (2023).m2ts"
+    assert_hardlinked(main, dst)
+    assert os.stat(dst).st_ino != os.stat(menu).st_ino
+
+
+def test_collision_prefers_largest_video_and_subtitle(drive):
+    root = "Dune.Part.Two.2024.2160p.WEB-DL-PlayWEB"
+    bonus = drive.make(f"{root}/01_Bonus_Intro.2024.mkv", content=b"small")
+    movie = drive.make(f"{root}/Dune.Part.Two.2024.2160p.mkv", content=b"fullmovie" * 500)
+    sub_stub = drive.make(f"{root}/Subs/2_English.srt", content=b"1\n00:00:01 --> 00:00:02\nHi\n")
+    sub_full = drive.make(f"{root}/Subs/3_English.srt", content=b"full subtitle track\n" * 200)
+
+    assert cli.main(drive.args(drive.downloads / root)) == 0
+    folder = drive.movies / "Dune Part Two (2024)"
+    assert_hardlinked(movie, folder / "Dune Part Two (2024).mkv")
+    assert_hardlinked(sub_full, folder / "Dune Part Two (2024).en.srt")
+    assert os.stat(folder / "Dune Part Two (2024).mkv").st_ino != os.stat(bonus).st_ino
+    assert os.stat(folder / "Dune Part Two (2024).en.srt").st_ino != os.stat(sub_stub).st_ino
+
+
+def test_filelist_miniseries_and_romanian_categories(drive):
+    root = "Chernobyl.2019.Mini-Series.1080p.BluRay-PlayHD"
+    p1 = drive.make(f"{root}/Chernobyl.Part.1.1080p.mkv")
+    p2 = drive.make(f"{root}/Chernobyl.Part.2.1080p.mkv")
+    ro = drive.make(f"{root}/Subs/Part.1/Romana.srt")
+
+    assert cli.main(drive.args(drive.downloads / root, "--category", "Seriale")) == 0
+    season = drive.tv / "Chernobyl" / "Season 01"
+    assert_hardlinked(p1, season / "Chernobyl - S01E01.mkv")
+    assert_hardlinked(p2, season / "Chernobyl - S01E02.mkv")
+    assert_hardlinked(ro, season / "Chernobyl - S01E01.ro.srt")
+
+
+def test_packed_rar_release_warns_cleanly(drive):
+    root = "Some.Scene.Movie.2024.1080p-GROUP"
+    drive.make(f"{root}/movie.rar", content=b"Rar!")
+    drive.make(f"{root}/movie.r00", content=b"part0")
+
+    report = organize(
+        Torrent(drive.downloads / root, name=root),
+        OrganizerConfig(drive.movies, drive.tv, fetch_metadata=False),
+    )
+    assert report.has_archives is True
+    assert report.outcomes == []
+    assert "packed-archives=yes" in report.summary()
+
+
+def test_mapping_backup_recovers_from_corrupted_json(drive):
+    m1 = drive.make("Heat.1995.1080p.mkv")
+    m2 = drive.make("Alien.1979.1080p.mkv")
+    assert cli.main(drive.args(m1)) == 0
+    assert cli.main(drive.args(m2)) == 0
+
+    map_path = linker.mapping_path(drive.movies, "movies")
+    bak_path = linker.mapping_backup_path(map_path)
+    assert bak_path.exists()
+
+    # Simulate USB-C disconnect truncating the primary mapping JSON mid-write
+    map_path.write_text("{corrupt truncated", encoding="utf-8")
+    recovered = linker.load_mapping(map_path)
+    assert len(recovered) >= 1
+
+
+def test_clean_orphans_mass_wipe_circuit_breaker_and_force_clean(drive):
+    sources = [drive.make(f"Movie.{i}.202{i % 5}.1080p.mkv") for i in range(1, 6)]
+    for s in sources:
+        assert cli.main(drive.args(s, "--no-clean-orphans")) == 0
+    for s in sources:
+        s.unlink()
+
+    # All 5 sources vanished simultaneously -> circuit-breaker protects the Kodi library
+    removed = linker.clean_orphans(drive.movies, "movies")
+    assert removed == 0
+    assert (drive.movies / "Movie 1 (2021)" / "Movie 1 (2021).mkv").exists()
+
+    # --force-clean explicitly overrides when the user genuinely cleared Downloads
+    assert cli.main([
+        "--cleanup-only", "--force-clean",
+        "--kodi-root", str(drive.kodi),
+        "--log-file", str(drive.log), "--lock-file", str(drive.lock),
+    ]) == 0
+    assert not (drive.movies / "Movie 1 (2021)").exists()
+
+
+def test_tvmaze_disk_cache_and_429_retry(tmp_path, monkeypatch):
+    import io
+    import json as _json
+    import urllib.error
+    from kodi_media_organizer import metadata
+
+    metadata.clear_cache()
+    cache_file = tmp_path / "tvmaze_cache.json"
+    calls = {"n": 0}
+
+    class FakeResp:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self):
+            return _json.dumps({
+                "name": "Severance",
+                "_embedded": {"episodes": [{"season": 1, "number": 1, "name": "Good News About Hell"}]},
+            }).encode("utf-8")
+
+    def fake_urlopen(req, timeout=10.0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "0.01"}, io.BytesIO(b""))
+        return FakeResp()
+
+    monkeypatch.setattr(metadata.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(metadata.time, "sleep", lambda _: None)
+
+    ep_map = metadata.get_show_episodes("Severance", cache_path=cache_file)
+    assert ep_map == {(1, 1): "Good News About Hell"}
+    assert calls["n"] == 2  # 429 then 200
+    assert cache_file.exists()
+
+    # Clear in-memory cache; next run must hit disk cache with ZERO network calls
+    metadata.clear_cache()
+    ep_map2 = metadata.get_show_episodes("Severance", cache_path=cache_file)
+    assert ep_map2 == {(1, 1): "Good News About Hell"}
+    assert calls["n"] == 2
+
+
+def test_transmission_env_and_deluge_args_and_hooks(drive, monkeypatch, tmp_path):
+    # 1. Transmission hook via TR_TORRENT_* environment variables
+    m = drive.make("Inception.2010.2160p.WEB-DL-PlayWEB.mkv")
+    monkeypatch.setenv("TR_TORRENT_DIR", str(drive.downloads))
+    monkeypatch.setenv("TR_TORRENT_NAME", m.name)
+    monkeypatch.setenv("TR_TORRENT_LABELS", "Filme,FileList")
+    assert cli.main([
+        "--kodi-root", str(drive.kodi), "--no-metadata",
+        "--log-file", str(drive.log), "--lock-file", str(drive.lock),
+    ]) == 0
+    assert_hardlinked(m, drive.movies / "Inception (2010)" / "Inception (2010).mkv")
+
+    # 2. Deluge Execute plugin via --deluge-args ID NAME SAVE_PATH
+    monkeypatch.delenv("TR_TORRENT_DIR")
+    monkeypatch.delenv("TR_TORRENT_NAME")
+    monkeypatch.delenv("TR_TORRENT_LABELS")
+    ep_dir = drive.downloads / "Andor.S01.1080p-PlayWEB"
+    ep = drive.make("Andor.S01.1080p-PlayWEB/Andor.S01E01.1080p.mkv")
+    assert cli.main([
+        "--deluge-args", "abc123", ep_dir.name, str(drive.downloads),
+        "--kodi-root", str(drive.kodi), "--no-metadata",
+        "--log-file", str(drive.log), "--lock-file", str(drive.lock),
+    ]) == 0
+    assert_hardlinked(ep, drive.tv / "Andor" / "Season 01" / "Andor - S01E01.mkv")
+
+    # 3. LaunchAgent plist contains StartOnMount + WatchPaths
+    from kodi_media_organizer import platform_mac as pm
+    plist_file = tmp_path / "com.kodi-media-organizer.sync.plist"
+    written, _ = pm.install_launchagent(
+        Path("/usr/local/bin/kodi-organize"),
+        drive.kodi,
+        drive.downloads,
+        plist_path=plist_file,
+        load=False,
+    )
+    assert written == plist_file and plist_file.exists()
+    import plistlib
+    parsed = plistlib.loads(plist_file.read_bytes())
+    assert parsed["StartOnMount"] is True
+    assert parsed["WatchPaths"] == [str(drive.downloads)]
+    assert "--sync-all" in parsed["ProgramArguments"]
+
+
+def test_unmounted_queues_pending_and_sync_all_drains_it(drive, monkeypatch):
+    from kodi_media_organizer import platform_mac as pm
+
+    m1 = drive.make("Heat.1995.1080p.mkv")
+    m2 = drive.make("Alien.1979.1080p.mkv")
+
+    # Simulate SSD unmounted during first torrent completion -> queued in pending_queue.json
+    unmounted_vol = Path("Z:\\") if os.name == "nt" else Path("/Volumes/DisconnectedSSD")
+    assert cli.main(drive.args(m1, "--volume", str(unmounted_vol))) == 0
+    assert not (drive.movies / "Heat (1995)").exists()
+    assert len(pm.load_pending()) == 1
+
+    # Now SSD is reconnected -> --sync-all drains pending queue AND organizes m2
+    assert cli.main([
+        "--sync-all",
+        "--downloads-dir", str(drive.downloads),
+        "--kodi-root", str(drive.kodi),
+        "--no-metadata",
+        "--log-file", str(drive.log),
+        "--lock-file", str(drive.lock),
+    ]) == 0
+    assert pm.load_pending() == []
+    assert_hardlinked(m1, drive.movies / "Heat (1995)" / "Heat (1995).mkv")
+    assert_hardlinked(m2, drive.movies / "Alien (1979)" / "Alien (1979).mkv")
+

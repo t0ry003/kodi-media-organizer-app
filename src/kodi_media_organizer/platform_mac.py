@@ -7,14 +7,19 @@ import json
 import logging
 import logging.handlers
 import os
+import plistlib
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import time
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 if os.name != "nt":
     import fcntl
@@ -47,6 +52,114 @@ def _default_paths() -> tuple[Path, Path, Path]:
 
 
 DEFAULT_LOG_FILE, DEFAULT_LOCK_FILE, DEFAULT_CONFIG_FILE = _default_paths()
+
+
+def cache_dir() -> Path:
+    """OS-appropriate cache directory (resolved dynamically so HOME/LOCALAPPDATA overrides work)."""
+    if os.name == "nt":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        return local_app / "kodi-media-organizer" / "cache"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "kodi-media-organizer"
+    return Path.home() / ".cache" / "kodi-media-organizer"
+
+
+def config_dir() -> Path:
+    if os.name == "nt":
+        roaming = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        return roaming / "kodi-media-organizer"
+    return Path.home() / ".config" / "kodi-media-organizer"
+
+
+@dataclass(frozen=True)
+class DiskUsage:
+    total: int
+    used: int
+    free: int
+
+    @property
+    def pct_free(self) -> float:
+        return (self.free / self.total * 100.0) if self.total > 0 else 0.0
+
+    @property
+    def pct_used(self) -> float:
+        return (self.used / self.total * 100.0) if self.total > 0 else 0.0
+
+
+def format_bytes(num_bytes: int) -> str:
+    value = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024.0
+    return f"{num_bytes} B"
+
+
+def disk_usage_info(path: os.PathLike | str) -> DiskUsage | None:
+    """Return total/used/free bytes for the filesystem containing ``path`` (or its nearest existing ancestor)."""
+    p = Path(path).expanduser()
+    while not p.exists():
+        if p.parent == p:
+            return None
+        p = p.parent
+    try:
+        u = shutil.disk_usage(p)
+        return DiskUsage(total=u.total, used=u.used, free=u.free)
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Pending catch-up queue (for downloads finished while the external SSD was unplugged)
+# ---------------------------------------------------------------------------
+def pending_queue_path() -> Path:
+    return cache_dir() / "pending_queue.json"
+
+
+def load_pending(path: Path | None = None) -> list[dict[str, str]]:
+    qpath = path or pending_queue_path()
+    try:
+        data = json.loads(qpath.read_text(encoding="utf-8"))
+        return [item for item in data if isinstance(item, dict) and item.get("content_path")] if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_pending(items: list[dict[str, str]], path: Path | None = None) -> None:
+    qpath = path or pending_queue_path()
+    if not items:
+        qpath.unlink(missing_ok=True)
+        return
+    qpath.parent.mkdir(parents=True, exist_ok=True)
+    tmp = qpath.with_name(qpath.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, qpath)
+
+
+def enqueue_pending(
+    content_path: os.PathLike | str,
+    *,
+    name: str = "",
+    category: str = "",
+    media_type: str = "auto",
+    path: Path | None = None,
+) -> int:
+    """Record a torrent to organize automatically once the external SSD is reconnected."""
+    qpath = path or pending_queue_path()
+    items = load_pending(qpath)
+    cp_str = str(content_path)
+    for item in items:
+        if item.get("content_path") == cp_str:
+            return len(items)
+    items.append({
+        "content_path": cp_str,
+        "name": name,
+        "category": category,
+        "media_type": media_type,
+        "queued_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    })
+    save_pending(items, qpath)
+    return len(items)
 
 
 def platform_label() -> str:
@@ -196,23 +309,26 @@ def lower_priority() -> None:
         pass
 
 
-def _has_incomplete_qbit_files(path: Path) -> bool:
+_INCOMPLETE_SUFFIXES = (".!qB", ".part", ".!ut")
+
+
+def _has_incomplete_download_files(path: Path) -> bool:
     if path.is_file():
-        return path.name.endswith(".!qB")
+        return path.name.endswith(_INCOMPLETE_SUFFIXES)
     if not path.is_dir():
         return False
     for _root, _dirs, names in os.walk(path):
-        if any(n.endswith(".!qB") for n in names):
+        if any(n.endswith(_INCOMPLETE_SUFFIXES) for n in names):
             return True
     return False
 
 
 def wait_for_settle(content_path: Path, timeout: float = 5.0, poll: float = 0.25) -> bool:
-    """Wait briefly for qBittorrent to finish renaming ``.!qB`` files or flushing to disk.
+    """Wait briefly for qBittorrent/Transmission to finish renaming ``.!qB`` / ``.part`` files.
 
-    Returns immediately (0 ms) when the path already exists and has no ``.!qB`` files.
+    Returns immediately (0 ms) when the path already exists and has no incomplete suffixes.
     """
-    if content_path.exists() and not _has_incomplete_qbit_files(content_path):
+    if content_path.exists() and not _has_incomplete_download_files(content_path):
         return True
     if timeout <= 0:
         return content_path.exists()
@@ -221,7 +337,7 @@ def wait_for_settle(content_path: Path, timeout: float = 5.0, poll: float = 0.25
     log.debug("Waiting up to %.1fs for %s to settle...", timeout, content_path)
     while time.monotonic() < deadline:
         time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
-        if content_path.exists() and not _has_incomplete_qbit_files(content_path):
+        if content_path.exists() and not _has_incomplete_download_files(content_path):
             log.debug("Path settled: %s", content_path)
             return True
     return content_path.exists()
@@ -307,3 +423,141 @@ def trigger_kodi_rpc(
                 log.info("Triggered Kodi RPC %s (HTTP %s)", method, resp.status)
         except Exception as exc:
             log.warning("Could not reach Kodi RPC %s (%s): %s", method, url, exc)
+
+
+# ---------------------------------------------------------------------------
+# macOS / cross-client hook script generators (Transmission, Deluge, launchd)
+# ---------------------------------------------------------------------------
+LAUNCHAGENT_LABEL = "com.kodi-media-organizer.sync"
+
+
+def _make_executable(path: Path) -> None:
+    if os.name != "nt":
+        path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _sh_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def write_transmission_hook(
+    exe: Path,
+    kodi_root: Path,
+    script_path: Path | None = None,
+) -> Path:
+    """Write an executable Transmission completion script (macOS / Linux).
+
+    Transmission invokes this file directly with ``TR_TORRENT_DIR``, ``TR_TORRENT_NAME``,
+    and ``TR_TORRENT_LABELS`` set in the environment.
+    """
+    target = (script_path or (config_dir() / "transmission-done.sh")).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    body = (
+        "#!/bin/sh\n"
+        "# Auto-generated by kodi-media-organizer for Transmission\n"
+        "# Select this file in Transmission -> Settings -> Transfers -> Management ->\n"
+        "# 'Call script when torrent completes'\n"
+        f"exec {_sh_quote(str(exe))} --kodi-root {_sh_quote(str(kodi_root))}\n"
+    )
+    target.write_text(body, encoding="utf-8")
+    _make_executable(target)
+    return target
+
+
+def write_deluge_hook(
+    exe: Path,
+    kodi_root: Path,
+    script_path: Path | None = None,
+) -> Path:
+    """Write an executable Deluge Execute-plugin completion script (``$1=id $2=name $3=dir``)."""
+    target = (script_path or (config_dir() / "deluge-done.sh")).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    body = (
+        "#!/bin/sh\n"
+        "# Auto-generated by kodi-media-organizer for Deluge (Execute plugin -> Torrent Complete)\n"
+        f"exec {_sh_quote(str(exe))} --deluge-args \"$1\" \"$2\" \"$3\" --kodi-root {_sh_quote(str(kodi_root))}\n"
+    )
+    target.write_text(body, encoding="utf-8")
+    _make_executable(target)
+    return target
+
+
+def launchagent_plist_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHAGENT_LABEL}.plist"
+
+
+def build_launchagent_plist(
+    exe: Path,
+    kodi_root: Path,
+    downloads_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Build a macOS LaunchAgent plist with ``StartOnMount`` + ``WatchPaths``.
+
+    Automatically runs ``kodi-organize --sync-all`` whenever:
+    - The external M.2 NVMe SSD is plugged in / remounted (``StartOnMount``)
+    - Any torrent client finishes writing into ``downloads_dir`` (``WatchPaths``)
+    """
+    args = [str(exe), "--sync-all", "--kodi-root", str(kodi_root)]
+    if downloads_dir:
+        args.extend(["--downloads-dir", str(downloads_dir)])
+    plist: dict[str, Any] = {
+        "Label": LAUNCHAGENT_LABEL,
+        "ProgramArguments": args,
+        "StartOnMount": True,
+        "ThrottleInterval": 15,
+        "ProcessType": "Background",
+        "LowPriorityIO": True,
+        "Nice": 10,
+    }
+    if downloads_dir:
+        plist["WatchPaths"] = [str(downloads_dir)]
+    return plist
+
+
+def install_launchagent(
+    exe: Path,
+    kodi_root: Path,
+    downloads_dir: Path | None = None,
+    *,
+    plist_path: Path | None = None,
+    load: bool = True,
+) -> tuple[Path, bool]:
+    """Write (and optionally ``launchctl bootstrap``) the macOS auto-sync LaunchAgent."""
+    target = (plist_path or launchagent_plist_path()).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    plist = build_launchagent_plist(exe, kodi_root, downloads_dir)
+    with target.open("wb") as f:
+        plistlib.dump(plist, f)
+
+    loaded = False
+    if load and sys.platform == "darwin":
+        domain = f"gui/{os.getuid()}"
+        subprocess.run(
+            ["launchctl", "bootout", domain, str(target)],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+        res = subprocess.run(
+            ["launchctl", "bootstrap", domain, str(target)],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+        loaded = res.returncode == 0
+    return target, loaded
+
+
+def uninstall_launchagent(*, plist_path: Path | None = None, unload: bool = True) -> bool:
+    target = (plist_path or launchagent_plist_path()).expanduser()
+    existed = target.exists()
+    if unload and sys.platform == "darwin" and existed:
+        domain = f"gui/{os.getuid()}"
+        subprocess.run(
+            ["launchctl", "bootout", domain, str(target)],
+            capture_output=True,
+            check=False,
+            timeout=5,
+        )
+    target.unlink(missing_ok=True)
+    return existed

@@ -124,3 +124,44 @@ def test_install_to_path_creates_symlinks_and_updates_zshrc(tmp_path, monkeypatc
     # Second run is idempotent and does not duplicate the export line
     _, updated_again = install_to_path(bin_dir=bin_dir, shell_rc=zshrc)
     assert updated_again is False
+
+
+def test_tui_library_live_search_filter_and_ssd_space(drive, tmp_path):
+    cfg_path = tmp_path / "config.toml"
+    paths = initialize_workspace(drive.root, config_path=cfg_path)
+    if os.name != "nt":
+        assert paths["transmission_hook"].is_file()
+        assert paths["deluge_hook"].is_file()
+
+    drive.make("Heat.1995.1080p.mkv")
+    drive.make("Severance.S01.1080p/Severance.S01E01.mkv")
+    cfg = OrganizerConfig(movies_dest=drive.movies, tv_dest=drive.tv, fetch_metadata=False)
+    scan_downloads_folder(drive.downloads, cfg)
+
+    async def run():
+        from textual.widgets import DataTable, Input, Static
+
+        app = KodiMediaTUI(config_path=cfg_path)
+        async with app.run_test(size=(120, 42)) as pilot:
+            await pilot.pause()
+            # SSD free space telemetry should appear in #card_drive subtitle
+            drive_sub = str(app.query_one("#card_drive_sub", Static).render())
+            assert "free" in drive_sub
+
+            # Switch to Library tab and verify live filtering
+            app.query_one("#tabs").active = "tab_library"
+            await pilot.pause()
+            table = app.query_one("#library_table", DataTable)
+            assert table.row_count == 2
+
+            filter_input = app.query_one("#lib_filter", Input)
+            filter_input.value = "Severance"
+            await pilot.pause()
+            assert table.row_count == 1
+            assert "1 / 2" in str(app.query_one("#lib_count", Static).render())
+
+            filter_input.value = ""
+            await pilot.pause()
+            assert table.row_count == 2
+
+    asyncio.run(run())

@@ -126,6 +126,61 @@ def test_filters():
     assert not p.is_sample("Movie.2020.mkv")
     assert p.is_extras_dir("Featurettes")
     assert p.is_extras_dir("Behind The Scenes")
+    assert p.is_extras_dir("CERTIFICATE")
+    assert p.is_extras_dir("CLIPINF")
     assert not p.is_extras_dir("Season 01")
     assert p.is_extra_file("Movie (2020)-trailer.mkv")
     assert not p.is_extra_file("Show - S01E01 - The Interview.mkv")
+    assert p.is_archive("release.rar")
+    assert p.is_archive("release.r00")
+    assert not p.is_archive("Movie.2024.mkv")
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR10+.Atmos-PlayBD.mkv", ("Dune Part Two", "2024")),
+        ("The.Godfather.1972.REMASTERED.1080p.BluRay.RoSubbed-PlayHD.mkv", ("The Godfather", "1972")),
+        ("Avatar.2009.EXTENDED.2160p.WEB-DL-PlayWEB.mkv", ("Avatar", "2009")),
+    ],
+)
+def test_filelist_movie_names(name, expected):
+    assert p.parse_movie(name) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "lang"),
+    [
+        ("Movie.2024.Romana.srt", "ro"),
+        ("Movie.2024.RoSubbed.srt", "ro"),
+        ("Movie.2024.en-US.srt", "en"),
+        ("Movie.2024.pt-BR.vtt", "pt"),
+    ],
+)
+def test_filelist_subtitle_languages(name, lang):
+    assert p.subtitle_language(name) == lang
+
+
+@pytest.mark.parametrize(
+    ("name", "show"),
+    [
+        ("1923.S01.2160p.PMTP.WEB-DL.DDP5.1.H.265-PlayWEB", "1923"),
+        ("1883.S01.1080p.WEB-DL-PlayWEB", "1883"),
+        ("Shogun.2024.S01.2160p.DSNP.WEB-DL.RoSubbed-PlayWEB", "Shogun"),
+        ("Chernobyl.2019.Mini-Series.1080p.BluRay-PlayHD", "Chernobyl"),
+        ("The.Last.of.Us.S02E01.2160p.MAX.WEB-DL.DDP5.1.Atmos.DV.H.265-PlayWEB.mkv", "The Last of Us"),
+    ],
+)
+def test_filelist_show_names(name, show):
+    assert p.normalize_show_name(name) == show
+
+
+def test_miniseries_and_season_folder_parsing():
+    assert p.looks_like_tv("Chernobyl.2019.Mini-Series.1080p.BluRay-PlayHD")
+    ep1 = p.parse_episode("Chernobyl.Part.1.1080p.mkv", allow_ep_only=True, default_season=1)
+    assert ep1 == p.EpisodeInfo(1, (1,))
+    ep2 = p.parse_episode("Show.Ep03.1080p.mkv", allow_ep_only=True, default_season=2)
+    assert ep2 == p.EpisodeInfo(2, (3,))
+    assert p.parse_season_from_folder("Season 02") == 2
+    assert p.parse_season_from_folder("S03") == 3
+    assert p.parse_season_from_folder("Subs") is None

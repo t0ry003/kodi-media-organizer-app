@@ -4,9 +4,9 @@
 
 # Kodi Media Organizer
 
-**Zero-space APFS & NTFS hardlink organizer for qBittorrent → Kodi, with a modern Dark Slate TUI.**
+**Zero-space APFS & NTFS hardlink organizer for Transmission, qBittorrent & Deluge → Kodi, built for external M.2 NVMe SSDs and private trackers (FileList.io).**
 
-Keep seeding forever in qBittorrent while Kodi sees a spotless, scraper-ready library — **0 bytes duplicated, zero manual intervention.**
+Keep seeding forever with **0 bytes duplicated, zero manual intervention**, and automatic catch-up whenever you plug in your external SSD.
 
 <p>
   <a href="https://github.com/t0ry003/kodi-media-organizer-app/tags"><img src="https://img.shields.io/badge/macOS-APFS%20Hardlinks-0284c7?style=flat-square&labelColor=0f172a&logo=apple&logoColor=38bdf8" alt="macOS APFS" /></a>
@@ -21,7 +21,7 @@ Keep seeding forever in qBittorrent while Kodi sees a spotless, scraper-ready li
   <a href="#-preview">Preview</a> •
   <a href="#-why-kodi-media-organizer">Features</a> •
   <a href="#-quick-start-macos--windows">Quick Start</a> •
-  <a href="#-qbittorrent-auto-hook">qBittorrent Hook</a> •
+  <a href="#-torrent-client-hooks--macos-auto-sync">Client Hooks</a> •
   <a href="#-cli-reference">CLI</a> •
   <a href="windows/README.md">Windows Guide</a>
 </p>
@@ -70,11 +70,11 @@ Downloading torrents directly into Kodi breaks scrapers with messy release names
 
 | | Feature | Details |
 |---|---|---|
-| 🔗 | **Zero-Space Hardlinks** | Uses APFS `os.link` so source and library share the exact same inode. Falls back to `os.symlink` automatically on `EXDEV` / exFAT. |
-| 🧹 | **Hands-Off Auto-Cleanup** | On **every** finished download, removes stale links whose torrent data was deleted, deletes broken symlinks, and sweeps empty folders (including `.DS_Store` / `._*` litter). Manually added files are never touched. |
-| 🎬 | **Smart Movie & TV Parsing** | Handles titles containing years (`Blade Runner 2049`, `1917`, `2001`), multi-episode packs (`S02E01E02`, `S02E04-E06`, `1x05`), multi-disc stacking (`-cd1`), TVMaze episode titles, and 20+ subtitle languages with `.forced` / `.sdh` tags. |
-| 🖥️ | **Modern Dark Slate TUI** | Launch `kodi-tui` for live KPI cards (APFS mount, library counts, total GB saved), streaming color-coded logs, an interactive Library table, Hook History, and 1-click setup that copies your qBittorrent command straight to clipboard. |
-| 🛡️ | **Built for External SSDs** | Verifies `/Volumes/<Drive>` is actually mounted (`os.path.ismount`), waits briefly for qBittorrent `.!qB` renames to settle, serializes parallel completions with `fcntl.flock`, ignores `.DS_Store`, `._*`, samples & extras, and never overwrites files without `--force`. |
+| 🔗 | **Zero-Space Hardlinks** | Uses APFS / NTFS `os.link` so source and library share the exact same inode (`Downloads/` is never modified — 100% private-tracker Hit & Run safe). Falls back to `os.symlink` automatically on `EXDEV` / exFAT. |
+| 🧹 | **Hands-Off Auto-Cleanup** | On **every** finished download, removes stale links whose torrent data was deleted, deletes broken symlinks, and sweeps empty folders (`.DS_Store`, `._*`, `Thumbs.db`). Includes a **mass-wipe circuit-breaker** so a momentary USB-C enclosure disconnect can never wipe your library. |
+| 🎬 | **FileList.io & Scene Parsing** | Strips `PlayWEB`/`PlayBD`/`PlayHD`/`RoSubbed`/`UHD`/`REMUX`/`DV`/`HDR10+`, preserves year-named shows (`1923`, `1883`), picks the largest `.m2ts` main feature inside Blu-ray `BDMV/STREAM/` rips, picks the largest video/subtitle on collision, handles mini-series (`Part 1`, `Ep03`), Romanian categories (`Filme`, `Seriale`), and 30+ subtitle languages (`.ro`, `.en.forced`, `.sdh`). |
+| 🖥️ | **Modern Dark Slate TUI** | Launch `kodi-tui` for live KPI cards (APFS/NTFS mount + live SSD free space, library counts, total GB saved), streaming logs, a searchable Library table, Hook Log, and a 1-click Setup Guide with Transmission hook + macOS LaunchAgent installer. |
+| 🛡️ | **Hardened for External M.2 NVMe SSDs** | `fsync` + `.bak` crash-safe mapping recovery, automatic pending catch-up queue when the SSD is unplugged, `StartOnMount` + `WatchPaths` macOS LaunchAgent, `.!qB`/`.part` settle wait, `fcntl.flock` serialization, and disk-backed TVMaze cache with HTTP 429 retry. |
 | 📡 | **Kodi JSON-RPC & Notifications** | Optionally trigger Kodi `VideoLibrary.Scan` / `VideoLibrary.Clean` automatically and show native macOS notifications. |
 
 ---
@@ -122,35 +122,48 @@ Press **`5` (Run Doctor)** anytime to verify your drive mount, APFS/NTFS filesys
 
 ---
 
-## ⚙️ qBittorrent Auto-Hook
+## ⚙️ Torrent Client Hooks & macOS Auto-Sync
 
-Open **qBittorrent → Settings (`⌘,`) → Downloads** *(macOS)* or **Tools → Options → Downloads** *(Windows)*:
+### Option A — Transmission (Native macOS Client — Recommended on macOS)
 
-1. Set **Default Save Path** to `/Volumes/MediaDrive/Downloads` *(macOS)* or `D:\Media\Downloads` *(Windows)*
+`kodi-organize` natively reads Transmission's `TR_TORRENT_DIR`, `TR_TORRENT_NAME`, and `TR_TORRENT_LABELS` environment variables and auto-generates an executable hook script during setup:
+
+1. Set **Default download location** to `/Volumes/MediaDrive/Downloads`
+2. Open **Transmission → Settings → Transfers → Management**
+3. Enable **Call script when torrent completes** and pick:
+   ```text
+   ~/.config/kodi-media-organizer/transmission-done.sh
+   ```
+   *(Run `kodi-organize --write-hooks` or press **`7`** inside `kodi-tui` to generate/copy it anytime.)*
+
+### Option B — macOS Auto-Sync LaunchAgent (Works with ANY Client + Plug-In Catch-Up)
+
+Click **`⚡ Auto-Sync`** in the `kodi-tui` **Setup Guide** tab (or run `kodi-organize --install-launchagent`). This installs a lightweight native macOS `launchd` agent (`StartOnMount` + `WatchPaths`) that automatically runs `kodi-organize --sync-all` whenever:
+- You **plug in your external M.2 NVMe SSD** (instantly drains any pending downloads & cleans orphans)
+- **Any torrent client** (Transmission, Deluge, Folx, qBittorrent, Aria2) finishes writing into `Downloads/`
+
+### Option C — qBittorrent (Windows & macOS) / Deluge
+
+Open **qBittorrent → Tools → Options → Downloads** *(Windows)* or **Settings (`⌘,`) → Downloads** *(macOS)*:
+
+1. Set **Default Save Path** to `D:\Media\Downloads` *(Windows)* or `/Volumes/MediaDrive/Downloads` *(macOS)*
 2. Enable **Run external program → Run on torrent finished**
-3. Paste the command below *(or press **`7`** inside `kodi-tui` to copy yours automatically)*:
-
-**macOS:**
-```text
-/Users/YOU/.local/bin/kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
-```
+3. Paste the command below:
 
 **Windows:**
 ```text
 C:\Users\YOU\.local\bin\kodi-organize.exe --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "D:\Media\Kodi"
 ```
 
-<details>
-<summary>Alternative command via <code>uv run</code></summary>
-
+**macOS:**
 ```text
-/Users/YOU/.local/bin/uv run --project /Users/YOU/Repositories/kodi-media-organizer-app --frozen --quiet kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
+/Users/YOU/.local/bin/kodi-organize --content-path "%F" --name "%N" --category "%L" --save-path "%D" --root-path "%R" --kodi-root "/Volumes/MediaDrive/Kodi"
 ```
 
-</details>
+**Deluge (Execute plugin → Torrent Complete):** pick `~/.config/kodi-media-organizer/deluge-done.sh`.
 
 > [!TIP]
-> **First-run macOS permission:** When the hook first touches your external SSD, macOS may ask if **qBittorrent** can access files on a removable volume — click **Allow**. If accidentally denied, enable it in **System Settings → Privacy & Security → Files and Folders → qBittorrent → Removable Volumes**.
+> **First-run macOS permission:** When the hook first touches your external SSD, macOS may ask if **Transmission** (or your torrent client) can access files on a removable volume — click **Allow** (**System Settings → Privacy & Security → Files and Folders → Removable Volumes**).
 
 ### Point Kodi at your library
 
@@ -180,12 +193,17 @@ Add two video sources in Kodi:
 | `--force` | | Atomically replace existing destination files |
 | `--no-metadata` | | Skip TVMaze episode-title lookup |
 | `--clean-orphans` / `--no-clean-orphans` | | Clean stale links, broken symlinks & empty folders on every run (**on by default**) |
+| `--force-clean` | | Override the 100%-missing external-SSD disconnect circuit-breaker during orphan cleanup |
+| `--sync-all` | | Drain pending catch-up queue, scan `--downloads-dir`, organize everything & clean orphans |
 | `--cleanup-only` | | Run orphan cleanup & empty-folder sweep without a torrent path |
 | `--rebuild-mappings` | | Rebuild `.organizer_links_*.json` by matching inodes against `--downloads-dir` |
-| `--doctor` | | Verify mount, APFS hardlink probe, same-volume check & print qBit command |
+| `--deluge-args ID NAME DIR` | | Deluge Execute-plugin completion arguments |
+| `--write-hooks` | | Generate executable `transmission-done.sh` and `deluge-done.sh` scripts |
+| `--install-launchagent` / `--uninstall-launchagent` | | Install or remove the macOS `StartOnMount` + `WatchPaths` auto-sync LaunchAgent |
+| `--doctor` | | Verify mount, SSD free space, hardlink probe, same-volume check & print client hooks |
 | `--kodi-rpc-url URL` | | Trigger Kodi `VideoLibrary.Scan` / `VideoLibrary.Clean` over JSON-RPC |
 | `--notify` | | Post a macOS notification banner on completion |
-| `--settle-timeout SEC` | | Wait for `.!qB` file renames before linking (default: `5`) |
+| `--settle-timeout SEC` | | Wait for `.!qB` / `.part` file renames before linking (default: `5`) |
 | `--log-file PATH` / `--no-log-file` | | Rotating file log (default: `~/Library/Logs/kodi-media-organizer.log`, 1 MB × 5) |
 
 Exit codes: `0` success / clean skip (unmounted drive), `1` error, `2` configuration error.
@@ -248,7 +266,7 @@ uv sync
 uv run pytest -v
 ```
 
-The test suite (**81 tests**) simulates `/Volumes/MediaDrive/{Downloads,Kodi}` and verifies single-file movies, folder-wrapped movies with `.forced`/`.sdh` subtitles, multi-episode TV packs, inode equality (`st_ino`), `EXDEV` symlink fallback, `--force`, `--dry-run`, `.DS_Store`/`._*` filtering, `.!qB` settle wait, unmounted drives, automatic orphan cleanup, Kodi JSON-RPC, PATH installer, and headless TUI layout geometry.
+The test suite (**104 tests**) simulates `/Volumes/MediaDrive/{Downloads,Kodi}` and verifies single-file movies, folder-wrapped movies with `.forced`/`.sdh` subtitles, FileList.io releases (`PlayWEB`/`PlayBD`/`RoSubbed`, `Romana.srt`, `1923`/`1883`, mini-series, Blu-ray `BDMV/STREAM` main-feature selection, largest-file collision preference, packed `.rar` warnings), multi-episode TV packs, inode equality (`st_ino`), `EXDEV` symlink fallback, `.bak` mapping recovery, 100%-missing orphan circuit-breaker, disk-backed TVMaze cache + HTTP 429 retry, Transmission/Deluge/LaunchAgent hooks, unmounted SSD pending catch-up queue, `--sync-all`, Kodi JSON-RPC, and headless TUI layout & live search filtering.
 
 ---
 

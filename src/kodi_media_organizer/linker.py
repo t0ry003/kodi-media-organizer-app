@@ -18,6 +18,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from .parser import MEDIA_EXTENSIONS, is_macos_junk
+from .platform_mac import unmounted_volumes, volume_root
 
 log = logging.getLogger("kodi_media_organizer")
 
@@ -128,20 +129,62 @@ def mapping_path(dest_root: Path, kind: str) -> Path:
     return Path(dest_root) / f".organizer_links_{kind}.json"
 
 
+def mapping_backup_path(path: Path) -> Path:
+    return Path(path).with_name(Path(path).name + ".bak")
+
+
 def load_mapping(path: Path) -> dict[str, str]:
+    path = Path(path)
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        log.warning("Mapping %s could not be read (%s); trying backup.", path, exc)
+
+    bak = mapping_backup_path(path)
+    if bak.is_file():
+        try:
+            data = json.loads(bak.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                log.warning("Recovered %d tracked link(s) from backup %s", len(data), bak)
+                return data
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def save_mapping(path: Path, mapping: dict[str, str]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    # Preserve the previous valid mapping as .bak before replacing (guards USB-C power loss).
+    if path.is_file():
+        try:
+            prev_text = path.read_text(encoding="utf-8")
+            if isinstance(json.loads(prev_text), dict):
+                _atomic_write_text(mapping_backup_path(path), prev_text)
+        except (OSError, ValueError):
+            pass
+    payload = json.dumps(mapping, indent=2, ensure_ascii=False)
+    _atomic_write_text(path, payload)
 
 
 def record_links(dest_root: Path, kind: str, outcomes: list[LinkOutcome]) -> None:
@@ -174,21 +217,56 @@ def record_links(dest_root: Path, kind: str, outcomes: list[LinkOutcome]) -> Non
         log.warning("Could not update mapping %s: %s", path, exc)
 
 
-def clean_orphans(dest_root: Path, kind: str, *, dry_run: bool = False) -> int:
+_MASS_WIPE_THRESHOLD = 5
+
+
+def clean_orphans(
+    dest_root: Path,
+    kind: str,
+    *,
+    dry_run: bool = False,
+    force_clean: bool = False,
+) -> int:
     """Remove library links whose torrent source was deleted, broken symlinks, and empty folders.
 
     Regular unmapped files are never touched, so manually added media is safe.
+    Includes external-SSD disconnect safeguards: refuses to clean if a source volume is
+    unmounted or if 100% of >=5 tracked sources vanish simultaneously (unless ``force_clean``).
     """
     dest_root = Path(dest_root)
-    if not dest_root.exists():
+    if unmounted_volumes([dest_root]) or not dest_root.exists():
         return 0
     path = mapping_path(dest_root, kind)
     mapping = load_mapping(path)
     removed = 0
     mapping_changed = False
 
+    # Guard 1: Check whether any source volume referenced in the mapping is offline.
+    offline_src_vols = set(unmounted_volumes(list(mapping.values())))
+    if offline_src_vols:
+        for v in sorted(offline_src_vols):
+            log.warning(
+                "Source volume %s is unmounted; skipping orphan cleanup for links pointing to it.", v
+            )
+
+    # Guard 2: Mass-wipe circuit-breaker against transient USB-C NVMe enclosure disconnects.
+    if not force_clean and len(mapping) >= _MASS_WIPE_THRESHOLD:
+        any_present = any(os.path.exists(src) for src in mapping.values())
+        if not any_present:
+            log.warning(
+                "Safety circuit-breaker: ALL %d tracked source file(s) for '%s' appear missing "
+                "(possible external SSD sleep/disconnect). Refusing to wipe library; re-run with "
+                "--force-clean if you genuinely deleted every torrent.",
+                len(mapping),
+                kind,
+            )
+            return 0
+
     # 1. Check tracked links against their torrent sources.
     for dst, src in list(mapping.items()):
+        src_vol = volume_root(src)
+        if src_vol and src_vol in offline_src_vols:
+            continue
         if os.path.exists(src):
             if not os.path.lexists(dst):
                 mapping.pop(dst)
@@ -209,11 +287,20 @@ def clean_orphans(dest_root: Path, kind: str, *, dry_run: bool = False) -> int:
         mapping.pop(dst)
         mapping_changed = True
 
-    # 2. Remove broken symlinks anywhere in dest_root (e.g. EXDEV fallback links whose source vanished).
+    # 2. Remove broken symlinks anywhere in dest_root (e.g. EXDEV fallback links whose source vanished),
+    #    skipping symlinks pointing onto an offline external volume.
     for root, _dirs, names in os.walk(dest_root):
         for name in names:
             fpath = Path(root, name)
             if fpath.is_symlink() and not fpath.exists():
+                try:
+                    raw_target = os.readlink(fpath)
+                    if os.name == "nt" and raw_target.startswith("\\\\?\\"):
+                        raw_target = raw_target[4:]
+                    if unmounted_volumes([raw_target]):
+                        continue
+                except OSError:
+                    pass
                 log.info("%sRemoving broken symlink: %s", "[dry-run] " if dry_run else "", fpath)
                 if not dry_run:
                     try:
@@ -226,7 +313,7 @@ def clean_orphans(dest_root: Path, kind: str, *, dry_run: bool = False) -> int:
     # 3. Sweep empty directories (ignoring .DS_Store / ._* Finder litter).
     _sweep_empty_dirs(dest_root, dry_run=dry_run)
 
-    if not dry_run and mapping_changed and path.exists():
+    if not dry_run and mapping_changed and (path.exists() or mapping_backup_path(path).exists()):
         save_mapping(path, mapping)
     return removed
 

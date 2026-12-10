@@ -15,7 +15,7 @@ def isolated_env(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     for key in list(os.environ):
-        if key.startswith("KODI_ORGANIZER_"):
+        if key.startswith(("KODI_ORGANIZER_", "TR_TORRENT_")):
             monkeypatch.delenv(key)
     yield home
 
